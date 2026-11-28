@@ -107,26 +107,30 @@ class Mp4Conversion:
                 self.directory.mkdir(parents=True, exist_ok=True)
                 temporary = target.with_suffix(".partial")
                 try:
-                    process = await asyncio.create_subprocess_exec(
-                        self.ffmpeg, "-hide_banner", "-nostdin", "-loglevel", "error",
-                        "-i", str(source),
-                        "-vf", f"scale=-2:{height}",
-                        "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
-                        "-c:a", "copy", "-movflags", "+faststart",
-                        "-f", "mp4", "-y", str(temporary),
-                        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
-                    try:
-                        _, error = await asyncio.wait_for(process.communicate(), timeout=180)
-                    except asyncio.TimeoutError:
-                        process.kill()
-                        await process.communicate()
-                        raise RuntimeError("Conversione H.264 scaduta")
-                    if process.returncode or not temporary.is_file() or temporary.stat().st_size == 0:
-                        raise RuntimeError("Conversione H.264 fallita: " + error[-300:].decode("utf-8", "replace"))
-                    temporary.replace(target)
-                    return target
+                    error = ""
+                    for video_args in (
+                        ["-vf", f"scale=-2:{height}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23"],
+                        # ripiego per i file vecchi che il primo tentativo rifiuta: trascodifica diretta
+                        ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23"],
+                    ):
+                        process = await asyncio.create_subprocess_exec(
+                            self.ffmpeg, "-hide_banner", "-nostdin", "-loglevel", "error",
+                            "-i", str(source), *video_args,
+                            "-c:a", "copy", "-movflags", "+faststart",
+                            "-f", "mp4", "-y", str(temporary),
+                            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
+                        try:
+                            _, error = await asyncio.wait_for(process.communicate(), timeout=300)
+                        except asyncio.TimeoutError:
+                            process.kill()
+                            await process.communicate()
+                            raise RuntimeError("Conversione H.264 scaduta (300 s)")
+                        if process.returncode == 0 and temporary.is_file() and temporary.stat().st_size > 0:
+                            temporary.replace(target)
+                            return target
+                    raise RuntimeError("Conversione H.264 fallita: " + error[-300:].decode("utf-8", "replace"))
                 finally:
                     temporary.unlink(missing_ok=True)
         except (OSError, RuntimeError, ValueError) as exc:
-            print("EAC Vision: conversione H.264: " + type(exc).__name__, flush=True)
+            print("EAC Vision: conversione H.264: " + str(exc)[:300], flush=True)
             return None

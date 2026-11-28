@@ -1,5 +1,11 @@
 # Novità
 
+## 0.1.19
+
+- La conversione H.264 delle registrazioni vecchie (che non hanno l'indice all'inizio del file)
+  ora riprova con un metodo di scorta e, se fallisce, scrive nel registro dell'add-on l'errore
+  esatto di ffmpeg: cosi si vede subito il motivo riga per riga.
+
 ## 0.1.18
 
 - Le registrazioni si possono vedere anche sui dispositivi che non decodificano il codec
