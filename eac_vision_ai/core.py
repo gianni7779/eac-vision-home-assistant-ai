@@ -133,6 +133,10 @@ class Vision:
         self.config.setdefault("show_names", True)
         self.config.setdefault("retention_days", 3)
         self.config.setdefault("max_gb", 0)
+        # Latenza delle telecamere (secondi): i nomi dei file segnano quando ffmpeg apre il segmento,
+        # ma i fotogrammi dentro arrivano in ritardo di quanto la telecamera impiega a inviare il video.
+        # Le app mostrano l'orario vero dei fotogrammi sottraendolo dall'inizio di ogni segmento.
+        self.config.setdefault("latency", 0)
         if self.config.get("record_policy") != "h24":
             for cam in self.config["cameras"].values():
                 if valid_source(cam.get("source", "")):
@@ -443,9 +447,12 @@ class Vision:
             raise OSError("Cartella telecamera non valida")
         folder.mkdir(exist_ok=True)
         # Video copied without re-encoding; optional camera audio is encoded as MP4-compatible AAC.
+        # faststart: l'indice MP4 all'inizio del file, così le app (Android incluso) riproducono
+        # il segmento senza dover prima leggere l'indice alla fine.
         args = [FFMPEG, "-hide_banner", "-loglevel", "error", "-progress", "pipe:1", "-stats_period", "5",
                 "-rtsp_transport", "tcp", "-i", GO_RTSP + "/" + cid,
                 "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "copy", "-c:a", "aac", "-b:a", "48k", "-ac", "1",
+                "-movflags", "+faststart",
                 "-f", "segment", "-segment_time", "30",
                 "-segment_atclocktime", "1", "-reset_timestamps", "1", "-strftime", "1",
                 str(folder / "%Y-%m-%d_%H-%M-%S.mp4")]
@@ -561,6 +568,7 @@ class Vision:
 
     def segments(self, cid: str, day: str = "") -> list[dict]:
         files = self.completed_recording_files(cid, day)
+        latency = int(self.config.get("latency", 0) or 0)
         result = []
         for idx, path in enumerate(files):
             try:
@@ -571,6 +579,8 @@ class Vision:
                 if elapsed > 600:
                     elapsed = path.stat().st_mtime - start
                 dur = max(1, min(600, elapsed))
+                # l'orario mostrato alle app = quando la telecamera ha visto quei fotogrammi
+                start -= latency
                 result.append({"start": start, "dur": dur, "name": path.name,
                                "url": "/eacnvr/file?cam=" + cid + "&name=" + path.name, "live": False})
             except (OSError, ValueError):
@@ -674,6 +684,7 @@ class Vision:
                   "memory_available_mb": memory_available_mb(), "memory_paused": self.memory_paused,
                   "app_memory_mb": resources["memory_mb"], "app_cpu_percent": cpu,
                   "max_cameras": MAX_CAMERAS, "retention_days": self.config["retention_days"], "max_gb": self.config["max_gb"],
+                  "latency": int(self.config.get("latency", 0) or 0),
                   "show_names": self.config["show_names"], "selected_order": list(self.config["selected"])}
         if include_key:
             result["client_key"] = self.client_key

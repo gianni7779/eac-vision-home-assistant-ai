@@ -561,6 +561,7 @@ async function loadAISettings(){
     if(page!=='settings')return;
     $('ai-enabled').checked=aiState.enabled;
     $('ai-max-cameras').value=String(aiState.max_cameras);
+    $('ai-latency').value=String(aiState.latency||0);
     $('ai-status').textContent=`${aiState.status} · ${aiState.inferences} analisi · ${aiState.ms} ms in media`;
     const list=$('ai-camera-list');list.replaceChildren();
     for(const [id,cam] of Object.entries(aiState.cams)){
@@ -628,6 +629,7 @@ function scheduleEventRecordingRetry(){
 document.querySelectorAll('.nav').forEach(el=>el.addEventListener('click',()=>setPage(el.dataset.page)));
 $('ai-enabled').addEventListener('change',event=>saveAI({enabled:event.target.checked}));
 $('ai-max-cameras').addEventListener('change',event=>saveAI({max_cameras:Number(event.target.value)}));
+$('ai-latency').addEventListener('change',event=>saveAI({latency:Math.max(0,Math.min(30,Number(event.target.value)||0))}));
 $('events-cam').addEventListener('change',()=>loadEvents());
 $('events-label').addEventListener('change',()=>loadEvents());
 $('events-refresh').addEventListener('click',()=>loadEvents());
@@ -762,3 +764,39 @@ document.addEventListener('mousemove',showControls);document.addEventListener('t
 window.addEventListener('resize',()=>{if(page==='live')renderLive(true)});
 setPage(['live','recordings','events','settings'].includes(new URLSearchParams(location.search).get('page'))?new URLSearchParams(location.search).get('page'):'live');update();setInterval(update,10000);setInterval(()=>{if(page==='live')for(const image of document.querySelectorAll('.tile img'))image.src=image.src.replace(/([?&])t=\d+/, '$1t='+Date.now())},30000);
 setInterval(loadNoise,30000);
+
+/* Avviso a schermo dei rilevamenti: card in basso a destra con la foto; il tocco apre il live della camera. */
+const detectionToastEnabled=()=>localStorage.getItem('eac-detection-toast')!=='0';
+let detectionToastReady=false;
+let detectionToastLast='';
+let detectionToastEl=null;
+let detectionToastTimer=null;
+function hideDetectionToast(){if(detectionToastEl){detectionToastEl.remove();detectionToastEl=null;clearTimeout(detectionToastTimer)}}
+function showDetectionToast(ev){
+  hideDetectionToast();
+  const card=document.createElement('div');card.id='detection-toast-card';
+  const img=document.createElement('img');img.alt='';img.src=apiUrl('api/ai/event/'+encodeURIComponent(ev.id)+'.jpg');
+  img.addEventListener('error',()=>img.remove());
+  const body=document.createElement('div');body.className='detection-toast-body';
+  const strong=document.createElement('strong');strong.textContent=({persona:'Persona',veicolo:'Veicolo',animale:'Animale'})[ev.label]||'Movimento';
+  const small=document.createElement('small');small.textContent=ev.camName+' · '+new Date(ev.start).toLocaleTimeString('it-IT')+' · tocca per il live';
+  body.append(strong,small);card.append(img,body);
+  card.addEventListener('click',()=>{hideDetectionToast();setPage('live');openCameraDetail(ev.cam)});
+  document.body.append(card);detectionToastEl=card;
+  detectionToastTimer=setTimeout(hideDetectionToast,10000);
+}
+async function pollDetections(){
+  if(!detectionToastEnabled())return;
+  try{
+    const events=await request('api/ai/events?limit=5');
+    if(!events.length)return;
+    if(!detectionToastReady){detectionToastReady=true;detectionToastLast=events[0].id;return} // primo giro: solo segna
+    const newest=events[0];
+    if(newest.id===detectionToastLast||newest.start<Date.now()-60000)return;
+    detectionToastLast=newest.id;
+    showDetectionToast(newest);
+  }catch(error){/* il rilevamento può essere spento: si riprova */}
+}
+setInterval(pollDetections,10000);pollDetections();
+$('detection-toast').checked=detectionToastEnabled();
+$('detection-toast').addEventListener('change',event=>{localStorage.setItem('eac-detection-toast',event.target.checked?'1':'0');if(!event.target.checked)hideDetectionToast()});

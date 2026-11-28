@@ -1,5 +1,11 @@
 # Novità
 
+## 0.1.16
+
+- Nuova impostazione «Latenza camere (secondi)» nella pagina Impostazioni → Rilevamento AI: le app mostrano nelle registrazioni l'orario vero dei fotogrammi (quello dell'orologio a schermo della telecamera) e gli eventi si aprono nel punto giusto. Utile quando l'orario dell'app risulta di 5–15 secondi avanti rispetto alla telecamera.
+- Le registrazioni hanno l'indice MP4 all'inizio del file (faststart): la riproduzione su Android parte subito.
+- Nella pagina web un avviso in basso a destra segnala i nuovi rilevamenti con la foto; lo tocchi e si apre il live della telecamera. Si attiva e disattiva nelle Impostazioni di riproduzione.
+
 ## 0.1.15
 
 - La vista Telecamere permette di riordinare le camere con trascinamento su PC oppure toccando camera e posizione. L'ordine resta salvato e viene restituito anche alle app collegate.

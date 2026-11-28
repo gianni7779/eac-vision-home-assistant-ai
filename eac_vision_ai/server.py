@@ -258,8 +258,10 @@ async def recording_days(request: web.Request) -> web.Response:
     return web.json_response(vision(request).days(cid_of(request)))
 
 
-async def nvr_info(_: web.Request) -> web.Response:
-    return web.json_response({"app": "EAC Vision NVR", "name": APP_NAME, "port": 8767, "version": APP_VERSION, "hls": True})
+async def nvr_info(request: web.Request) -> web.Response:
+    v = vision(request)
+    return web.json_response({"app": "EAC Vision NVR", "name": APP_NAME, "port": 8767, "version": APP_VERSION, "hls": True,
+                              "latency": int(v.config.get("latency", 0) or 0)})
 
 
 def rewrite_hls_playlist(source: str, key: str) -> str:

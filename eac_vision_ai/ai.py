@@ -599,7 +599,8 @@ class VisionAI:
         return {"rev": self.rev, "enabled": self.config["enabled"], "available": self.detector is not None,
                 "status": self.status_text, "device": self.detector.device if self.detector else "",
                 "ms": round(self.avg_ms, 1), "inferences": self.inferences,
-                "max_cameras": self.config["max_cameras"], "cams": cams}
+                "max_cameras": self.config["max_cameras"], "latency": int(self.vision.config.get("latency", 0) or 0),
+                "cams": cams}
 
     async def wait_state(self, rev: int, seconds: int) -> dict:
         if rev == self.rev and seconds:
@@ -620,6 +621,12 @@ class VisionAI:
             if not 1 <= value <= 16:
                 raise ValueError("Scegli da 1 a 16 camere AI")
             self.config["max_cameras"] = value
+        if "latency" in body:
+            value = int(body["latency"])
+            if not 0 <= value <= 30:
+                raise ValueError("Latenza tra 0 e 30 secondi")
+            self.vision.config["latency"] = value
+            self.vision.save()
         cid = body.get("cam")
         if cid:
             if cid not in self.vision.config["cameras"]:

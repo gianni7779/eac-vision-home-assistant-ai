@@ -9,3 +9,12 @@ dialog{width:min(510px,calc(100vw - 30px));max-height:90vh;overflow:auto;border:
 .camera-grid{display:flex;flex-direction:column}.grid-row{display:flex;gap:5px;flex:1;min-height:0}.grid-row .tile{flex:1}
 [hidden]{display:none!important}
 @media(max-width:700px){.panel-heading{flex-wrap:wrap}.panel-heading>*{min-width:0}.panel{padding:18px}.inner-page{overflow-x:hidden}}
+
+/* Avviso dei rilevamenti: card con la foto dell'evento, in basso a destra; il tocco apre il live. */
+#detection-toast-card{position:fixed;z-index:95;right:20px;bottom:20px;display:flex;gap:12px;align-items:stretch;background:#10283a;border:1px solid #5ba1bd;border-radius:12px;overflow:hidden;box-shadow:0 14px 40px #000a;cursor:pointer;max-width:min(360px,calc(100vw - 40px));animation:detection-toast-in .2s ease-out}
+#detection-toast-card img{width:132px;object-fit:cover;aspect-ratio:16/9;background:#000}
+#detection-toast-card .detection-toast-body{display:flex;flex-direction:column;justify-content:center;gap:3px;padding:10px 14px 10px 0;color:var(--text)}
+#detection-toast-card strong{font-size:.95rem}
+#detection-toast-card small{color:#9db6c7}
+@keyframes detection-toast-in{from{transform:translateY(14px);opacity:0}to{transform:none;opacity:1}}
+@media (max-width:640px){#detection-toast-card{left:14px;right:14px;bottom:14px;max-width:none}#detection-toast-card img{width:120px}}
