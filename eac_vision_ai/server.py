@@ -234,6 +234,12 @@ async def recording_file(request: web.Request) -> web.FileResponse:
         raise web.HTTPNotFound(text="Registrazione non trovata")
     if path not in v.completed_recording_files(cid, filename[:10]):
         raise web.HTTPNotFound(text="Registrazione ancora in corso")
+    # conversione H.264 a richiesta per i dispositivi che non decodificano il codec della camera
+    conv = request.query.get("conv", "")
+    if conv.isdigit():
+        converted = await v.mp4_convert.converted_path(path, int(conv))
+        if converted is not None:
+            return web.FileResponse(converted, headers={"Content-Type": "video/mp4", "Accept-Ranges": "bytes"})
     compatible = await v.mp4_compat.compatible_path(path)
     return web.FileResponse(compatible, headers={"Content-Type": "video/mp4", "Accept-Ranges": "bytes"})
 

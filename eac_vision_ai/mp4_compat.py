@@ -80,3 +80,53 @@ class Mp4Compatibility:
                 continue
             path.unlink(missing_ok=True)
             total -= size
+
+
+class Mp4Conversion:
+    """Conversione H.264 a richiesta di una registrazione, per i dispositivi che
+    non decodificano il codec della telecamera (di solito H.265). Cache su disco."""
+
+    def __init__(self, data: Path, ffmpeg: str, max_bytes: int = 300 * 1024 * 1024):
+        self.directory = data / "converted_mp4"
+        self.ffmpeg = ffmpeg
+        self.max_bytes = max_bytes
+        self.lock = asyncio.Lock()
+
+    async def converted_path(self, source: Path, height: int) -> Path | None:
+        """Copia H.264 in cache all'altezza richiesta; None = si lascia l'originale."""
+        try:
+            if height not in (180, 360, 480, 720) or source.stat().st_size > self.max_bytes:
+                return None
+            identity = f"{source}:{source.stat().st_size}:{source.stat().st_mtime_ns}:{height}".encode()
+            target = self.directory / (hashlib.sha256(identity).hexdigest() + ".mp4")
+            if target.is_file():
+                return target
+            async with self.lock:
+                if target.is_file():
+                    return target
+                self.directory.mkdir(parents=True, exist_ok=True)
+                temporary = target.with_suffix(".partial")
+                try:
+                    process = await asyncio.create_subprocess_exec(
+                        self.ffmpeg, "-hide_banner", "-nostdin", "-loglevel", "error",
+                        "-i", str(source),
+                        "-vf", f"scale=-2:{height}",
+                        "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+                        "-c:a", "copy", "-movflags", "+faststart",
+                        "-f", "mp4", "-y", str(temporary),
+                        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
+                    try:
+                        _, error = await asyncio.wait_for(process.communicate(), timeout=180)
+                    except asyncio.TimeoutError:
+                        process.kill()
+                        await process.communicate()
+                        raise RuntimeError("Conversione H.264 scaduta")
+                    if process.returncode or not temporary.is_file() or temporary.stat().st_size == 0:
+                        raise RuntimeError("Conversione H.264 fallita: " + error[-300:].decode("utf-8", "replace"))
+                    temporary.replace(target)
+                    return target
+                finally:
+                    temporary.unlink(missing_ok=True)
+        except (OSError, RuntimeError, ValueError) as exc:
+            print("EAC Vision: conversione H.264: " + type(exc).__name__, flush=True)
+            return None

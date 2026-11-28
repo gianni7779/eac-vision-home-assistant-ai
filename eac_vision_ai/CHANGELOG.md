@@ -1,5 +1,11 @@
 # Novità
 
+## 0.1.18
+
+- Le registrazioni si possono vedere anche sui dispositivi che non decodificano il codec
+  della telecamera (di solito H.265): le app chiedono al registratore la versione convertita
+  in H.264 (480p) con il parametro conv, che viene preparata a richiesta e tenuta in cache.
+
 ## 0.1.17
 
 - Corretta l'etichetta della versione mostrata alle app e alla pagina web (riportava 0.1.15).
