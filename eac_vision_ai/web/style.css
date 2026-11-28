@@ -18,3 +18,7 @@ dialog{width:min(510px,calc(100vw - 30px));max-height:90vh;overflow:auto;border:
 #detection-toast-card small{color:#9db6c7}
 @keyframes detection-toast-in{from{transform:translateY(14px);opacity:0}to{transform:none;opacity:1}}
 @media (max-width:640px){#detection-toast-card{left:14px;right:14px;bottom:14px;max-width:none}#detection-toast-card img{width:120px}}
+
+/* Spiegazione della latenza camere nella pagina Impostazioni. */
+.latency-help{margin-top:8px;display:grid;gap:6px;max-width:760px}
+.latency-help .muted{margin:0;line-height:1.45}

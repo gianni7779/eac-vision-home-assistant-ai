@@ -1,5 +1,12 @@
 # Novità
 
+## 0.1.17
+
+- Corretta l'etichetta della versione mostrata alle app e alla pagina web (riportava 0.1.15).
+- Spiegazione piu chiara della impostazione "Latenza camere" nella pagina web: a cosa serve,
+  come regolarla confrontando l'orario dell'app con l'orologio a schermo della telecamera,
+  e cosa non cambia (rilevamento AI, eventi, live).
+
 ## 0.1.16
 
 - Nuova impostazione «Latenza camere (secondi)» nella pagina Impostazioni → Rilevamento AI: le app mostrano nelle registrazioni l'orario vero dei fotogrammi (quello dell'orologio a schermo della telecamera) e gli eventi si aprono nel punto giusto. Utile quando l'orario dell'app risulta di 5–15 secondi avanti rispetto alla telecamera.
