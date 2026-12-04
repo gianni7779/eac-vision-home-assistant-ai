@@ -16,6 +16,8 @@ jobs:
         run: docker run --rm --entrypoint python3 -e EAC_AI_APP_DIR=/opt/eac -v "$PWD/tests:/tests:ro" eac-vision-ai /tests/check_ai_stream.py
       - name: Check Apple-compatible HEVC recordings
         run: docker run --rm --entrypoint python3 -e EAC_AI_APP_DIR=/opt/eac -v "$PWD/tests:/tests:ro" eac-vision-ai /tests/check_apple_mp4.py
+      - name: Check recording audio repair
+        run: docker run --rm --entrypoint python3 -e EAC_AI_APP_DIR=/opt/eac -v "$PWD/tests:/tests:ro" eac-vision-ai /tests/check_recording_audio.py
       - name: Detect a person in a sample video
         run: |
           curl --fail --location --retry 3 --output "$RUNNER_TEMP/person-video.avi" https://raw.githubusercontent.com/opencv/opencv/master/samples/data/vtest.avi

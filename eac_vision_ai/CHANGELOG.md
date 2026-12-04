@@ -1,5 +1,16 @@
 # Novità
 
+## 0.1.20
+
+- Rilevamento AI più sensibile ai passaggi brevi e alle persone lente: eliminato un secondo filtro
+  di movimento che scartava una persona già riconosciuta. Gli eventi sono salvati appena rilevati
+  e un errore nel salvataggio non ferma più l'analisi delle altre telecamere.
+- Le registrazioni nuove usano le opzioni del contenitore MP4 dentro il segmentatore FFmpeg:
+  indice all'inizio del file e nessuna lista di modifica audio errata. Le clip vecchie con audio
+  non riproducibile vengono riparate a richiesta senza ricodificare il video.
+- La conversione H.264 a richiesta usa un numero limitato di thread, così la visione delle
+  registrazioni pesa meno sull'analisi AI.
+
 ## 0.1.19
 
 - La conversione H.264 delle registrazioni vecchie (che non hanno l'indice all'inizio del file)

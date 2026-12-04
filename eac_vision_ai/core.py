@@ -17,7 +17,7 @@ from urllib.parse import quote, urlencode, urlsplit
 
 import aiohttp
 from noise import NoiseIndex
-from mp4_compat import Mp4Compatibility, Mp4Conversion
+from mp4_compat import Mp4Compatibility, Mp4Conversion, recorded_audio_samples
 
 DATA = Path(os.environ.get("EAC_DATA", "/data"))
 MEDIA = Path(os.environ.get("EAC_MEDIA", "/media"))
@@ -30,7 +30,7 @@ GO_API = "http://127.0.0.1:11984"
 GO_RTSP = "rtsp://127.0.0.1:18554"
 MAX_CAMERAS = 16
 APP_NAME = "EAC Vision AI Home Assistant"
-APP_VERSION = "0.1.19"
+APP_VERSION = "0.1.20"
 FILE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}\.mp4$")
 
 
@@ -453,8 +453,8 @@ class Vision:
         args = [FFMPEG, "-hide_banner", "-loglevel", "error", "-progress", "pipe:1", "-stats_period", "5",
                 "-rtsp_transport", "tcp", "-i", GO_RTSP + "/" + cid,
                 "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "copy", "-c:a", "aac", "-b:a", "48k", "-ac", "1",
-                "-movflags", "+faststart",
                 "-f", "segment", "-segment_time", "30",
+                "-segment_format_options", "movflags=+faststart:use_editlist=0",
                 "-segment_atclocktime", "1", "-reset_timestamps", "1", "-strftime", "1",
                 str(folder / "%Y-%m-%d_%H-%M-%S.mp4")]
         try:
@@ -592,7 +592,7 @@ class Vision:
         return [{"day": day} for day in sorted({p.name[:10] for p in self.completed_recording_files(cid)}, reverse=True)]
 
     def recorded_audio(self, cid: str) -> bool | None:
-        """Check the MP4 track table in a completed file, at most every five minutes."""
+        """Check that a completed file contains audio samples, at most every five minutes."""
         cached = self._audio_cache.get(cid)
         if cached and time.monotonic() - cached[0] < 300:
             return cached[1]
@@ -600,13 +600,7 @@ class Vision:
         try:
             files = self.completed_recording_files(cid)
             if files:
-                path = files[-1]
-                with path.open("rb") as video:
-                    video.seek(max(0, path.stat().st_size - 1024 * 1024))
-                    tail = video.read()
-                moov = tail.rfind(b"moov")
-                if moov >= 0:
-                    result = b"soun" in tail[moov:]
+                result = recorded_audio_samples(files[-1])
         except OSError:
             pass
         self._audio_cache[cid] = (time.monotonic(), result)

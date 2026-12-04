@@ -317,9 +317,9 @@ class VisionAI:
                     mask = cv2.absdiff(gray, cv2.convertScaleAbs(background)) > 25
                     cv2.accumulateWeighted(gray, background, .08)
                     sensitivity = int(self.cam_config(cid)["sensitivity"])
-                    area = (.012, .005, .002)[sensitivity]
+                    area = (.008, .003, .001)[sensitivity]
                     fraction = np.count_nonzero(mask) / mask.size
-                    if area < fraction < .6:
+                    if area < fraction < .85:
                         runtime["motion_until"] = now + 3000
                     motion = now < runtime["motion_until"]
                     if motion != runtime["motion"]:
@@ -375,15 +375,26 @@ class VisionAI:
                 runtime = self.runtime[cid]
                 runtime["last_infer"] = at
                 runtime["inferences"] += 1
-                self.follow(cid, frame, mask, at, detections)
-            self.expire()
+                try:
+                    self.follow(cid, frame, mask, at, detections)
+                except Exception as exc:
+                    runtime["error"] = "Evento AI: " + type(exc).__name__
+                    self.status_text = "Errore evento AI: " + type(exc).__name__
+                    print("EAC Vision AI: evento: " + repr(exc)[:240], flush=True)
+                    self.changed()
+            try:
+                self.expire()
+            except Exception as exc:
+                self.status_text = "Errore archivio eventi AI: " + type(exc).__name__
+                print("EAC Vision AI: archivio eventi: " + repr(exc)[:240], flush=True)
+                self.changed()
 
     def follow(self, cid: str, frame: np.ndarray, mask: np.ndarray, at: int, detections: list[dict]):
         runtime = self.runtime[cid]
         cfg = self.cam_config(cid)
         shift = (-.1, 0, .1)[int(cfg["sensitivity"])]
         for label in LABELS:
-            minimum = (.5 if label == "animale" else .55) - shift
+            minimum = (.46 if label == "animale" else .50) - shift
             matches = [d for d in detections if d["label"] == label and cfg[label] and d["score"] >= minimum]
             count = len(matches)
             if runtime["counts"][label] != count:
@@ -393,18 +404,14 @@ class VisionAI:
                 continue
             best = max(matches, key=lambda d: d["score"])
             track = runtime["tracks"].get(label)
-            x, y, w, h = best["box"]
-            crop = mask[max(0, int(y * 90)):min(90, int((y + h) * 90)),
-                        max(0, int(x * 160)):min(160, int((x + w) * 160))]
-            moving = crop.size and np.count_nonzero(crop) >= max(2, crop.size * .03)
             if not track:
                 track = {"hits": 0, "first": at, "last": at, "event": None}
                 runtime["tracks"][label] = track
             if track["event"] is None:
-                if not moving or at - track["first"] > 3000:
+                # The full-frame motion gate already admitted this image. Requiring
+                # movement inside the detected box again loses slow or paused people.
+                if at - track["first"] > 4000:
                     track.update(hits=0, first=at)
-                    if not moving:
-                        continue
                 track["hits"] += 1
             track["last"] = at
             if track["event"] is None and track["hits"] >= 2:
@@ -424,12 +431,22 @@ class VisionAI:
         color = {"persona": (0, 196, 255), "veicolo": (245, 169, 63), "animale": (100, 217, 76)}[label]
         cv2.rectangle(image, (int(x * 640), int(y * 360)), (int((x + w) * 640), int((y + h) * 360)), color, 3)
         day_dir = self.event_root / datetime.now().strftime("%Y-%m-%d")
-        day_dir.mkdir(parents=True, exist_ok=True)
-        ok, encoded = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 85])
-        if ok:
-            (day_dir / (event_id + ".jpg")).write_bytes(encoded.tobytes())
+        try:
+            day_dir.mkdir(parents=True, exist_ok=True)
+            ok, encoded = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 85])
+            if ok:
+                (day_dir / (event_id + ".jpg")).write_bytes(encoded.tobytes())
+        except (OSError, cv2.error) as exc:
+            print("EAC Vision AI: immagine evento: " + type(exc).__name__, flush=True)
         self.recent.insert(0, event)
         self.recent = self.recent[:500]
+        # Persist at detection time as well: a restart during the eight-second
+        # tracking window must not erase the event.
+        try:
+            with (day_dir / "eventi.jsonl").open("a", encoding="utf-8") as out:
+                out.write(json.dumps(event, ensure_ascii=False) + "\n")
+        except OSError as exc:
+            print("EAC Vision AI: salvataggio evento: " + type(exc).__name__, flush=True)
         self.changed()
         if self.vision.session and self.vision.token:
             asyncio.create_task(self._send_ha_event(event))
@@ -508,8 +525,11 @@ class VisionAI:
                     event = track["event"]
                     event["end"] = track["last"]
                     path = self.event_root / datetime.fromtimestamp(event["start"] / 1000).strftime("%Y-%m-%d") / "eventi.jsonl"
-                    with path.open("a", encoding="utf-8") as out:
-                        out.write(json.dumps(event, ensure_ascii=False) + "\n")
+                    try:
+                        with path.open("a", encoding="utf-8") as out:
+                            out.write(json.dumps(event, ensure_ascii=False) + "\n")
+                    except OSError as exc:
+                        print("EAC Vision AI: chiusura evento: " + type(exc).__name__, flush=True)
                     runtime["tracks"].pop(label)
                     self.changed()
                 elif not track["event"] and now - track["first"] > 3000:
@@ -519,16 +539,19 @@ class VisionAI:
                 self.changed()
 
     def _load_recent(self):
+        found = {}
         for path in sorted(self.event_root.glob("*/eventi.jsonl"), reverse=True)[:7]:
             try:
                 for line in path.read_text(encoding="utf-8").splitlines():
-                    event = json.loads(line)
-                    if EVENT_ID.fullmatch(event.get("id", "")):
-                        self.recent.append(event)
-            except (OSError, ValueError):
+                    try:
+                        event = json.loads(line)
+                        if isinstance(event, dict) and EVENT_ID.fullmatch(event.get("id", "")):
+                            found[event["id"]] = event
+                    except (ValueError, TypeError):
+                        continue
+            except OSError:
                 continue
-        self.recent.sort(key=lambda item: item["start"], reverse=True)
-        self.recent = self.recent[:500]
+        self.recent = sorted(found.values(), key=lambda item: item["start"], reverse=True)[:500]
 
     async def cleanup(self):
         while True:

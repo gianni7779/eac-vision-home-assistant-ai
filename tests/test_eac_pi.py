@@ -285,6 +285,27 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(detector.events()), 1)
         self.assertEqual(detector.events()[0]["label"], "persona")
 
+    async def test_ai_keeps_slow_person_and_persists_event_immediately(self):
+        self.vision.ai = ai.VisionAI(self.vision)
+        detector = self.vision.ai
+        detector.runtime[self.cid] = {"motion": True, "counts": dict.fromkeys(ai.LABELS, 0), "tracks": {}, "last_infer": 0}
+        frame = np.zeros((360, 640, 3), dtype=np.uint8)
+        sparse_motion = np.zeros((90, 160), dtype=bool)
+        person = [{"label": "persona", "score": .62, "box": [.2, .1, .3, .7]}]
+        at = int(time.time() * 1000)
+        detector.follow(self.cid, frame, sparse_motion, at, person)
+        self.assertEqual(detector.events(), [])
+        detector.follow(self.cid, frame, sparse_motion, at + 400, person)
+        self.assertEqual(len(detector.events()), 1)
+        event_id = detector.events()[0]["id"]
+        self.assertEqual(ai.VisionAI(self.vision).events()[0]["id"], event_id)
+        with patch.object(ai.time, "time", return_value=(at + 9000) / 1000):
+            detector.expire()
+        saved = ai.VisionAI(self.vision).events()
+        self.assertEqual(len(saved), 1)
+        self.assertEqual(saved[0]["id"], event_id)
+        self.assertGreater(saved[0]["end"], 0)
+
     async def test_companion_push_settings_and_delivery(self):
         sent = []
         async def services(_request):

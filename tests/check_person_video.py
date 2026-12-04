@@ -61,7 +61,7 @@ def main() -> int:
             mask = cv2.absdiff(gray, cv2.convertScaleAbs(background)) > 25
             cv2.accumulateWeighted(gray, background, .08)
             fraction = np.count_nonzero(mask) / mask.size
-            if .005 < fraction < .6:
+            if .003 < fraction < .85:
                 ai.runtime[cid]["motion_until"] = now + 3000
             if now >= ai.runtime[cid]["motion_until"]:
                 continue
