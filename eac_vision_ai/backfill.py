@@ -213,7 +213,9 @@ def main() -> None:
     atomic_json(progress_path, progress)
     saved = existing_events(day_dir)
     processed = 0
-    for cid, cam in vision.configured():
+    # A standalone archive job does not connect to Home Assistant/go2rtc, so
+    # Vision.sources is intentionally empty; use the persisted camera list.
+    for cid, cam in vision.config["cameras"].items():
         cfg = ai_cfg.get("cams", {}).get(cid, {})
         if not cfg.get("detect", True):
             continue
