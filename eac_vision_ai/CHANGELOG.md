@@ -1,5 +1,12 @@
 # Novità
 
+## 0.1.21
+
+- Gli eventi recuperati dalle registrazioni H24 compaiono subito nella schermata Eventi, senza
+  riavviare il registratore. Incluso uno strumento di recupero per un giorno specifico: lavora
+  su una sola telecamera alla volta, riprende dopo un'interruzione, evita i duplicati e non
+  manda notifiche retroattive.
+
 ## 0.1.20
 
 - Rilevamento AI più sensibile ai passaggi brevi e alle persone lente: eliminato un secondo filtro

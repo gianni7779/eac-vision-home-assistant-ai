@@ -565,6 +565,10 @@ class VisionAI:
             await asyncio.sleep(3600)
 
     def events(self, cam: str = "", label: str = "", before: int = 0, limit: int = 60) -> list[dict]:
+        # A low-priority archive recovery job can add past events while the NVR
+        # keeps running. Read the small event journal again so they appear in
+        # the Events view without restarting the live camera workers.
+        self._load_recent()
         return [event for event in self.recent if (not cam or event["cam"] == cam)
                 and (not label or event["label"] == label) and (not before or event["start"] < before)][:max(1, min(limit, 500))]
 
