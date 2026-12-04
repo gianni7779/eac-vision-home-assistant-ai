@@ -181,6 +181,8 @@ def scan_clip(path: Path, scan: CameraScan, latency_ms: int) -> None:
             scan.observe(frame, start + index * 1000 // FPS)
             index += 1
         process.wait(timeout=10)
+        if process.returncode:
+            raise RuntimeError("FFmpeg video decode failed")
     finally:
         if process.poll() is None:
             process.kill()
@@ -227,8 +229,9 @@ def main() -> None:
         for index, path in enumerate(files, 1):
             try:
                 scan_clip(path, scan, int(vision.config.get("latency", 0) or 0) * 1000)
-            except (OSError, subprocess.SubprocessError, ValueError, cv2.error) as exc:
+            except (OSError, subprocess.SubprocessError, ValueError, RuntimeError, cv2.error) as exc:
                 print(f"Skipped unreadable clip {path.name}: {type(exc).__name__}", flush=True)
+                progress["decode_errors"] = int(progress.get("decode_errors", 0)) + 1
             processed += 1
             progress["cameras"][cid] = {"name": cam["name"], "last_file": path.name,
                                          "clips": index, "frames": scan.frames,

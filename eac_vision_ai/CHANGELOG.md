@@ -1,5 +1,10 @@
 # Novità
 
+## 0.1.22
+
+- Il recupero degli eventi usa l'elenco delle telecamere salvate anche quando gira come processo
+  separato dall'interfaccia, così analizza davvero tutte le registrazioni selezionate.
+
 ## 0.1.21
 
 - Gli eventi recuperati dalle registrazioni H24 compaiono subito nella schermata Eventi, senza
