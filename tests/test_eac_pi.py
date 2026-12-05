@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "eac_vision_ai"))
 import core
 import server
 import ai
+import backfill
 import numpy as np
 
 
@@ -90,6 +91,31 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
             response = await self.ingress.post("/api/view/order", json={"order": invalid})
             self.assertEqual(response.status, 400)
             self.assertEqual(self.vision.config["selected"], order)
+
+    async def test_ai_settings_endpoint_requires_client_key(self):
+        path = "/eacnvr/ai/config"
+        body = {"cam": self.cid, "veicolo": False}
+        denied = await self.lan.post(path, json=body)
+        self.assertEqual(denied.status, 403)
+        with patch.object(server, "ai_of", return_value=SimpleNamespace(set=lambda value: value)):
+            allowed = await self.lan.post(path + "?key=" + self.vision.client_key, json=body)
+            self.assertEqual(allowed.status, 200)
+            self.assertEqual(await allowed.json(), body)
+
+    async def test_focused_backfill_checks_still_frames_without_motion(self):
+        class NoDetections:
+            calls = 0
+            def infer(self, _frame):
+                self.calls += 1
+                return []
+
+        detector = NoDetections()
+        scan = backfill.CameraScan(self.cid, "Ingresso", {}, detector,
+                                   "2026-12-04", Path(self.temp.name), [], force_every_ms=2000)
+        frame = np.zeros((360, 640, 3), dtype=np.uint8)
+        for at in (0, 1000, 2000, 3000, 4000):
+            scan.observe(frame, at)
+        self.assertEqual(detector.calls, 2)
 
     async def test_onvif_import_storage_and_nvr_contract(self):
         response = await self.ingress.get("/api/status")
@@ -224,6 +250,11 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.lan.get(endpoint + "&mode=ts")).status, 200)
         self.assertTrue(fake.urls[-1].endswith("src=" + self.cid))
         self.assertEqual((await self.lan.get(endpoint + "&mode=invalid")).status, 400)
+        with patch.object(server, "ai_of", return_value=SimpleNamespace(low_streams={})):
+            self.assertEqual((await self.lan.get(endpoint + "&quality=sub")).status, 404)
+        with patch.object(server, "ai_of", return_value=SimpleNamespace(low_streams={self.cid: "ai_" + self.cid})):
+            self.assertEqual((await self.lan.get(endpoint + "&quality=sub")).status, 200)
+            self.assertTrue(fake.urls[-1].endswith("src=ai_" + self.cid + "&mp4"))
 
     async def test_cleanup_removes_expired_recording(self):
         self.vision.set_storage(str(core.MEDIA / "nas"), 3, 0)

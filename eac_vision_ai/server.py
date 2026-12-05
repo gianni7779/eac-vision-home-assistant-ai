@@ -295,10 +295,19 @@ async def hls(request: web.Request) -> web.Response:
         cid = request.query.get("src", "")
         if cid not in v.sources:
             raise web.HTTPNotFound(text="Telecamera non trovata")
+        quality = request.query.get("quality", "main")
+        if quality == "sub":
+            stream = ai_of(request).low_streams.get(cid)
+            if not stream:
+                raise web.HTTPNotFound(text="Profilo ONVIF leggero non disponibile")
+        elif quality == "main":
+            stream = cid
+        else:
+            raise web.HTTPBadRequest(text="Profilo video non valido")
         mode = request.query.get("mode", "mp4")
         if mode not in {"mp4", "ts"}:
             raise web.HTTPBadRequest(text="Formato HLS non valido")
-        upstream_path = "/api/stream.m3u8?" + urlencode({"src": cid}) + ("&mp4" if mode == "mp4" else "")
+        upstream_path = "/api/stream.m3u8?" + urlencode({"src": stream}) + ("&mp4" if mode == "mp4" else "")
     assert v.session
     try:
         async with v.session.get(GO_API + upstream_path) as upstream:
@@ -462,6 +471,7 @@ def make_lan(v: Vision) -> web.Application:
     app.router.add_get("/eacnvr/recent", nvr_recent)
     app.router.add_get("/eacnvr/file", recording_file)
     app.router.add_get("/eacnvr/state", nvr_state)
+    app.router.add_post("/eacnvr/ai/config", ai_set)
     app.router.add_get("/eacnvr/events", ai_events)
     app.router.add_get("/eacnvr/event.jpg", ai_image)
     app.router.add_get("/eacnvr/notify", notify_settings)

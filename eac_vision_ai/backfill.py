@@ -68,7 +68,7 @@ def overlaps_saved(saved: list[dict], cid: str, label: str, start: int, end: int
 
 class CameraScan:
     def __init__(self, cid: str, name: str, cfg: dict, detector: Detector,
-                 day: str, day_dir: Path, saved: list[dict]):
+                 day: str, day_dir: Path, saved: list[dict], force_every_ms: int = 0):
         self.cid, self.name, self.cfg, self.detector = cid, name, cfg, detector
         self.day, self.day_dir, self.saved = day, day_dir, saved
         self.background = None
@@ -77,6 +77,8 @@ class CameraScan:
         self.new_events = 0
         self.frames = 0
         self.inferences = 0
+        self.force_every_ms = force_every_ms
+        self.last_forced = 0
 
     def finish_track(self, label: str) -> None:
         track = self.tracks.pop(label, None)
@@ -129,7 +131,9 @@ class CameraScan:
         if (.008, .003, .001)[sensitivity] < fraction < .85:
             self.motion_until = at + 3000
         if at >= self.motion_until:
-            return
+            if not self.force_every_ms or at - self.last_forced < self.force_every_ms:
+                return
+            self.last_forced = at
         self.inferences += 1
         detections = self.detector.infer(frame)
         shift = (-.1, 0, .1)[sensitivity]
@@ -162,11 +166,11 @@ class CameraScan:
             self.finish_track(label)
 
 
-def scan_clip(path: Path, scan: CameraScan, latency_ms: int) -> None:
+def scan_clip(path: Path, scan: CameraScan, latency_ms: int, fps: int = FPS) -> None:
     start = int(datetime.strptime(path.stem, "%Y-%m-%d_%H-%M-%S").timestamp() * 1000) - latency_ms
     args = [core.FFMPEG, "-hide_banner", "-loglevel", "error", "-nostdin", "-threads", "1",
             "-i", str(path), "-map", "0:v:0", "-an", "-sn", "-vf",
-            "fps=2,scale=640:360:force_original_aspect_ratio=decrease:flags=bilinear,"
+            f"fps={fps},scale=640:360:force_original_aspect_ratio=decrease:flags=bilinear,"
             "pad=640:360:(ow-iw)/2:(oh-ih)/2", "-pix_fmt", "bgr24", "-threads:v", "1",
             "-f", "rawvideo", "pipe:1"]
     process = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
@@ -178,7 +182,7 @@ def scan_clip(path: Path, scan: CameraScan, latency_ms: int) -> None:
             if len(raw) != FRAME_BYTES:
                 break
             frame = np.frombuffer(raw, np.uint8).reshape(HEIGHT, WIDTH, 3)
-            scan.observe(frame, start + index * 1000 // FPS)
+            scan.observe(frame, start + index * 1000 // fps)
             index += 1
         process.wait(timeout=10)
         if process.returncode:
@@ -196,8 +200,17 @@ def main() -> None:
     parser.add_argument("--max-clips", type=int, default=0, help="Pilot limit; 0 means the whole day")
     parser.add_argument("--pause-seconds", type=float, default=2.0,
                         help="Idle time after each clip, to leave CPU headroom for live recording")
+    parser.add_argument("--from-hour", type=int, default=0, help="Start hour (inclusive) for a focused scan")
+    parser.add_argument("--to-hour", type=int, default=24, help="End hour (exclusive) for a focused scan")
+    parser.add_argument("--fps", type=int, default=FPS, help="Frames per second, 2 to 5")
+    parser.add_argument("--force-every-ms", type=int, default=0,
+                        help="Also analyze a still frame every N milliseconds, even without motion")
+    parser.add_argument("--rescan", action="store_true", help="Use a separate checkpoint for the focused scan")
     args = parser.parse_args()
     datetime.strptime(args.day, "%Y-%m-%d")
+    if not (0 <= args.from_hour < args.to_hour <= 24 and 2 <= args.fps <= 5
+            and (args.force_every_ms == 0 or 1000 <= args.force_every_ms <= 30000)):
+        parser.error("Invalid scan hours, frame rate or forced analysis interval")
     cv2.setNumThreads(1)
     vision = core.Vision()
     root = vision.storage_root(require_space=False)
@@ -207,7 +220,8 @@ def main() -> None:
     detector = Detector(MODEL)
     day_dir = core.DATA / "ai_events" / args.day
     day_dir.mkdir(parents=True, exist_ok=True)
-    progress_path = core.DATA / ("ai_backfill_" + args.day + ".json")
+    tag = (f"detail_{args.from_hour:02d}-{args.to_hour:02d}_" if args.rescan else "")
+    progress_path = core.DATA / ("ai_backfill_" + tag + args.day + ".json")
     progress = load_json(progress_path)
     progress.setdefault("day", args.day)
     progress.setdefault("cameras", {})
@@ -224,13 +238,15 @@ def main() -> None:
         if not cfg.get("detect", True):
             continue
         files = vision.completed_recording_files(cid, args.day)
+        files = [path for path in files if args.from_hour <= int(path.name[11:13]) < args.to_hour]
         cursor = progress["cameras"].get(cid, {}).get("last_file", "")
         files = [path for path in files if path.name > cursor]
-        scan = CameraScan(cid, cam["name"], cfg, detector, args.day, day_dir, saved)
+        scan = CameraScan(cid, cam["name"], cfg, detector, args.day, day_dir, saved,
+                          force_every_ms=args.force_every_ms)
         print(f"Camera {cam['name']}: {len(files)} completed clips to scan", flush=True)
         for index, path in enumerate(files, 1):
             try:
-                scan_clip(path, scan, int(vision.config.get("latency", 0) or 0) * 1000)
+                scan_clip(path, scan, int(vision.config.get("latency", 0) or 0) * 1000, args.fps)
             except (OSError, subprocess.SubprocessError, ValueError, RuntimeError, cv2.error) as exc:
                 print(f"Skipped unreadable clip {path.name}: {type(exc).__name__}", flush=True)
                 progress["decode_errors"] = int(progress.get("decode_errors", 0)) + 1

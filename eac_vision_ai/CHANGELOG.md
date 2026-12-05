@@ -1,5 +1,15 @@
 # Novità
 
+## 0.1.26
+
+- L'app iPhone può leggere e salvare le impostazioni AI generali e quelle di ogni
+  telecamera con la password per le app.
+- Il live iPhone può richiedere il profilo ONVIF leggero se il flusso principale
+  si blocca; non cambia la qualità del video registrato.
+- Il recupero storico può ripassare una fascia oraria a 5 fotogrammi al secondo
+  ed esaminare anche immagini ferme a intervalli regolari, per cercare eventi
+  brevi mancati dalla prima scansione. Non invia nuove notifiche per il passato.
+
 ## 0.1.25
 
 - Se il profilo ONVIF principale di una camera non contiene audio ma il profilo
