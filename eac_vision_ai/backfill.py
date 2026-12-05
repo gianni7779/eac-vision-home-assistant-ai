@@ -194,6 +194,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--day", required=True, help="Local calendar date YYYY-MM-DD")
     parser.add_argument("--max-clips", type=int, default=0, help="Pilot limit; 0 means the whole day")
+    parser.add_argument("--pause-seconds", type=float, default=2.0,
+                        help="Idle time after each clip, to leave CPU headroom for live recording")
     args = parser.parse_args()
     datetime.strptime(args.day, "%Y-%m-%d")
     cv2.setNumThreads(1)
@@ -250,6 +252,7 @@ def main() -> None:
                 atomic_json(progress_path, progress)
                 print("Pilot limit reached; resume by running without --max-clips", flush=True)
                 return
+            time.sleep(max(0.0, min(30.0, args.pause_seconds)))
         scan.finish()
         progress["updated_at"] = int(time.time())
         atomic_json(progress_path, progress)

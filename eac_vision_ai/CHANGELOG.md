@@ -1,5 +1,10 @@
 # Novità
 
+## 0.1.23
+
+- Il recupero dei rilevamenti inserisce una pausa fra le clip, lasciando capacità CPU
+  alle registrazioni e al rilevamento in diretta sul mini PC.
+
 ## 0.1.22
 
 - Il recupero degli eventi usa l'elenco delle telecamere salvate anche quando gira come processo
