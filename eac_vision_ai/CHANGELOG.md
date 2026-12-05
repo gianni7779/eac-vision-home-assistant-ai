@@ -1,5 +1,10 @@
 # Novità
 
+## 0.1.29
+
+- Il proxy HLS riprova automaticamente un segmento quando go2rtc restituisce
+  un errore temporaneo all'avvio. Riduce i video neri e i blocchi nell'app iPhone.
+
 ## 0.1.28
 
 - Dopo un riavvio, la scansione approfondita delle ore serali riprende dal

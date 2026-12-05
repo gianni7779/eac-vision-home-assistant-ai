@@ -309,18 +309,23 @@ async def hls(request: web.Request) -> web.Response:
             raise web.HTTPBadRequest(text="Formato HLS non valido")
         upstream_path = "/api/stream.m3u8?" + urlencode({"src": stream}) + ("&mp4" if mode == "mp4" else "")
     assert v.session
-    try:
-        async with v.session.get(GO_API + upstream_path) as upstream:
-            if upstream.status != 200:
-                raise web.HTTPBadGateway(text="HLS non disponibile")
-            data = await upstream.read()
-            if len(data) > 16 * 1024 * 1024:
-                raise web.HTTPBadGateway(text="Risposta HLS troppo grande")
-            if not asset or asset.endswith(".m3u8"):
-                data = rewrite_hls_playlist(data.decode("utf-8"), v.client_key).encode("utf-8")
-            return web.Response(body=data, headers={"Content-Type": upstream.headers.get("Content-Type", "application/octet-stream")})
-    except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
-        raise web.HTTPBadGateway(text="HLS non raggiungibile") from exc
+    attempts = 3 if asset.startswith("segment.") else 1
+    for attempt in range(attempts):
+        try:
+            async with v.session.get(GO_API + upstream_path) as upstream:
+                if upstream.status == 200:
+                    data = await upstream.read()
+                    if len(data) > 16 * 1024 * 1024:
+                        raise web.HTTPBadGateway(text="Risposta HLS troppo grande")
+                    if not asset or asset.endswith(".m3u8"):
+                        data = rewrite_hls_playlist(data.decode("utf-8"), v.client_key).encode("utf-8")
+                    return web.Response(body=data, headers={"Content-Type": upstream.headers.get("Content-Type", "application/octet-stream")})
+        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+            if attempt + 1 == attempts:
+                raise web.HTTPBadGateway(text="HLS non raggiungibile") from exc
+        if attempt + 1 < attempts:
+            await asyncio.sleep(0.3)
+    raise web.HTTPBadGateway(text="HLS non disponibile")
 
 
 async def nvr_cameras(request: web.Request) -> web.Response:

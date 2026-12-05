@@ -276,6 +276,31 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.lan.get(endpoint + "&quality=sub")).status, 200)
             self.assertTrue(fake.urls[-1].endswith("src=ai_" + self.cid + "&mp4"))
 
+    async def test_hls_segment_recovers_from_transient_relay_error(self):
+        class FakeResponse:
+            headers = {"Content-Type": "video/iso.segment"}
+            def __init__(self, status):
+                self.status = status
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *_):
+                return False
+            async def read(self):
+                return b"segment-data"
+        class FakeSession:
+            def __init__(self):
+                self.calls = 0
+            def get(self, _url):
+                self.calls += 1
+                return FakeResponse(502 if self.calls == 1 else 200)
+        fake = FakeSession()
+        self.vision.session = fake
+        self.vision.relay = SimpleNamespace(returncode=None)
+        response = await self.lan.get("/eacnvr/hls/segment.m4s?id=ABCDEFGH&n=0&key=" + self.vision.client_key)
+        self.assertEqual(response.status, 200)
+        self.assertEqual(await response.read(), b"segment-data")
+        self.assertEqual(fake.calls, 2)
+
     async def test_cleanup_removes_expired_recording(self):
         self.vision.set_storage(str(core.MEDIA / "nas"), 3, 0)
         folder = core.MEDIA / "nas" / self.cid
