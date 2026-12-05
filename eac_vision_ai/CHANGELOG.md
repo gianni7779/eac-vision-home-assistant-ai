@@ -1,5 +1,10 @@
 # Novità
 
+## 0.1.28
+
+- Dopo un riavvio, la scansione approfondita delle ore serali riprende dal
+  checkpoint e termina prima della scansione generale del giorno.
+
 ## 0.1.27
 
 - Un veicolo fermo non genera un evento solo perché si muove qualcosa in un'altra

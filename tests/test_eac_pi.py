@@ -18,6 +18,7 @@ import core
 import server
 import ai
 import backfill
+import resume_backfill
 import numpy as np
 
 
@@ -124,6 +125,17 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(ai.moving_in_box(mask, vehicle))
         mask[40:46, 115:122] = True
         self.assertTrue(ai.moving_in_box(mask, vehicle))
+
+    async def test_restart_resumes_focused_scan_before_general_scan(self):
+        root = Path(self.temp.name)
+        today = time.strftime("%Y-%m-%d")
+        (root / f"ai_backfill_{today}.json").write_text('{"finished":false}')
+        (root / f"ai_backfill_detail_17-24_{today}.json").write_text('{"finished":false}')
+        with patch.object(resume_backfill, "DATA", root):
+            jobs = resume_backfill.pending_jobs()
+        self.assertEqual(len(jobs), 2)
+        self.assertIn("--rescan", jobs[0][1])
+        self.assertNotIn("--rescan", jobs[1][1])
 
     async def test_onvif_import_storage_and_nvr_contract(self):
         response = await self.ingress.get("/api/status")
