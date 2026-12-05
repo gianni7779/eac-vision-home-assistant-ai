@@ -1,5 +1,11 @@
 # Novità
 
+## 0.1.24
+
+- Il recupero dei rilevamenti già avviato riprende automaticamente dal punto salvato
+  dopo un riavvio dell'add-on. La scansione continua a bassa priorità senza inviare
+  notifiche per gli eventi storici.
+
 ## 0.1.23
 
 - Il recupero dei rilevamenti inserisce una pausa fra le clip, lasciando capacità CPU

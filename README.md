@@ -9,7 +9,7 @@ Repository separato per installare **EAC Vision AI Home Assistant** dallo Store 
 1. In Home Assistant apri **Impostazioni → App → Store → ⋮ → Repository**.
 2. Aggiungi `https://github.com/gianni7779/eac-vision-home-assistant-ai`.
 3. Installa **EAC Vision AI Home Assistant** e avviala.
-   Se è già installata, aggiorna il repository dallo Store e poi l'app alla versione **0.1.23**.
+   Se è già installata, aggiorna il repository dallo Store e poi l'app alla versione **0.1.24**.
 4. Aggiungi prima le camere all'integrazione **ONVIF** di Home Assistant; EAC Vision le importerà automaticamente.
 5. Monta disco o NAS sotto `/media`, apri la dashboard e imposta la cartella dell'archivio.
 6. Dopo l'aggiornamento, imposta **Latenza camere** in Impostazioni → Rilevamento AI se l'orario
@@ -33,6 +33,8 @@ L'AI non modifica i video H24. L'analisi usa fotogrammi 640×360 a 5 fps, con co
 La pipeline AI viene provata automaticamente su un [video campione di OpenCV con persone](https://github.com/opencv/opencv/blob/master/samples/data/vtest.avi): il test attraversa rilevamento del movimento, modello ONNX e creazione dell'evento `persona`. Nelle Impostazioni AI, per ogni camera, i contatori mostrano fotogrammi, analisi e persone nel fotogramma; "In attesa di movimento" indica che il video arriva ma il modello non è ancora stato chiamato. Questo test non sostituisce la prova sul flusso della tua telecamera.
 
 Gli eventi vengono conservati almeno 7 giorni nei dati dell'app, mentre le registrazioni seguono i giorni impostati per l'archivio. Il modello e la licenza Apache 2.0 di YOLOX sono inclusi in `eac_vision_ai/ai/`.
+
+Se è in corso il recupero degli eventi da registrazioni già esistenti, l'add-on salva un punto di avanzamento ogni dieci clip e riprende automaticamente dopo un riavvio. La scansione usa una priorità CPU bassa e una pausa fra clip per lasciare risorse alla registrazione live. Gli eventi recuperati compaiono con la data e l'ora originali, senza inviare notifiche retroattive.
 
 ## Collegamento alle app
 
