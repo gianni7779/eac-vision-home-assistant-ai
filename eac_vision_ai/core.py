@@ -30,7 +30,7 @@ GO_API = "http://127.0.0.1:11984"
 GO_RTSP = "rtsp://127.0.0.1:18554"
 MAX_CAMERAS = 16
 APP_NAME = "EAC Vision AI Home Assistant"
-APP_VERSION = "0.1.24"
+APP_VERSION = "0.1.25"
 FILE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}\.mp4$")
 
 
@@ -164,6 +164,9 @@ class Vision:
         self.ha_error = "In attesa di Home Assistant"
         self.relay: asyncio.subprocess.Process | None = None
         self.recorders: dict[str, asyncio.subprocess.Process] = {}
+        self.recorder_audio_source: dict[str, str] = {}
+        self.recorder_audio_started: dict[str, float] = {}
+        self.audio_fallback_retry_at: dict[str, float] = {}
         self.progress_tasks: dict[str, asyncio.Task] = {}
         self.record_progress: dict[str, float] = {}
         self.record_time: dict[str, int] = {}
@@ -442,7 +445,27 @@ class Vision:
             self.motion_until[cid] = time.monotonic() + 20
         return active or time.monotonic() < self.motion_until.get(cid, 0)
 
-    async def start_recorder(self, cid: str, root: Path) -> None:
+    async def probe_audio_source(self, stream_name: str) -> bool:
+        """Use a secondary ONVIF profile only when it actually offers audio."""
+        probe = str(Path(FFMPEG).with_name("ffprobe"))
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                probe, "-v", "error", "-rtsp_transport", "tcp",
+                "-i", GO_RTSP + "/" + stream_name + "?audio",
+                "-select_streams", "a:0", "-show_entries", "stream=codec_type",
+                "-of", "csv=p=0", stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL, stdin=asyncio.subprocess.DEVNULL)
+            try:
+                output, _ = await asyncio.wait_for(proc.communicate(), 10)
+            except asyncio.TimeoutError:
+                proc.kill()
+                await proc.wait()
+                return False
+            return proc.returncode == 0 and b"audio" in output
+        except OSError:
+            return False
+
+    async def start_recorder(self, cid: str, root: Path, audio_source: str = "") -> None:
         folder = root / cid
         if folder.is_symlink():
             raise OSError("Cartella telecamera non valida")
@@ -451,8 +474,13 @@ class Vision:
         # faststart: l'indice MP4 all'inizio del file, così le app (Android incluso) riproducono
         # il segmento senza dover prima leggere l'indice alla fine.
         args = [FFMPEG, "-hide_banner", "-loglevel", "error", "-progress", "pipe:1", "-stats_period", "5",
-                "-rtsp_transport", "tcp", "-i", GO_RTSP + "/" + cid,
-                "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "copy", "-c:a", "aac", "-b:a", "48k", "-ac", "1",
+                "-rtsp_transport", "tcp", "-i", GO_RTSP + "/" + cid]
+        if audio_source:
+            # Keep the full-resolution main video, taking just the microphone
+            # from an ONVIF secondary profile when the main profile lacks it.
+            args += ["-rtsp_transport", "tcp", "-i", GO_RTSP + "/" + audio_source + "?audio"]
+        args += ["-map", "0:v:0", "-map", "1:a:0" if audio_source else "0:a:0?",
+                "-c:v", "copy", "-c:a", "aac", "-b:a", "48k", "-ac", "1",
                 "-f", "segment", "-segment_time", "30",
                 "-segment_format_options", "movflags=+faststart:use_editlist=0",
                 "-segment_atclocktime", "1", "-reset_timestamps", "1", "-strftime", "1",
@@ -460,6 +488,10 @@ class Vision:
         try:
             self.recorders[cid] = await asyncio.create_subprocess_exec(*args, stdin=asyncio.subprocess.DEVNULL,
                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+            self.recorder_audio_source[cid] = audio_source
+            if audio_source:
+                self.recorder_audio_started[cid] = time.monotonic()
+            self._audio_cache.pop(cid, None)
             self.record_progress[cid] = time.monotonic()
             self.record_time[cid] = -1
             self.progress_tasks[cid] = asyncio.create_task(self.watch_progress(cid, self.recorders[cid]))
@@ -500,6 +532,8 @@ class Vision:
             await asyncio.gather(task, return_exceptions=True)
         self.record_progress.pop(cid, None)
         self.record_time.pop(cid, None)
+        self.recorder_audio_source.pop(cid, None)
+        self.recorder_audio_started.pop(cid, None)
 
     async def stop_all_recorders(self) -> None:
         for cid in list(self.recorders):
@@ -537,6 +571,22 @@ class Vision:
                         print("EAC Vision: riavvio registrazione bloccata " + cid, flush=True)
                     elif cid not in allowed:
                         await self.stop_recorder(cid)
+                    elif cid in allowed:
+                        low_stream = getattr(getattr(self, "ai", None), "low_streams", {}).get(cid, "")
+                        active_audio = self.recorder_audio_source.get(cid, "")
+                        if active_audio and active_audio != low_stream:
+                            # The secondary profile went away; keep recording video.
+                            await self.stop_recorder(cid)
+                        elif active_audio and time.monotonic() - self.recorder_audio_started.get(cid, 0) > 90 \
+                                and self.recorded_audio(cid) is False:
+                            self.audio_fallback_retry_at[cid] = time.monotonic() + 3600
+                            await self.stop_recorder(cid)
+                        elif not active_audio and low_stream and time.monotonic() >= self.audio_fallback_retry_at.get(cid, 0) \
+                                and self.recorded_audio(cid) is False:
+                            self.audio_fallback_retry_at[cid] = time.monotonic() + 300
+                            if await self.probe_audio_source(low_stream):
+                                await self.stop_recorder(cid)
+                                await self.start_recorder(cid, root, low_stream)
                 for cid in allowed:
                     if cid not in self.recorders and time.monotonic() >= self.retry_at.get(cid, 0):
                         await self.start_recorder(cid, root)
@@ -594,7 +644,8 @@ class Vision:
     def recorded_audio(self, cid: str) -> bool | None:
         """Check that a completed file contains audio samples, at most every five minutes."""
         cached = self._audio_cache.get(cid)
-        if cached and time.monotonic() - cached[0] < 300:
+        max_age = 60 if self.recorder_audio_source.get(cid) else 300
+        if cached and time.monotonic() - cached[0] < max_age:
             return cached[1]
         result = None
         try:

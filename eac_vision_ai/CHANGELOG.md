@@ -1,5 +1,13 @@
 # Novità
 
+## 0.1.25
+
+- Se il profilo ONVIF principale di una camera non contiene audio ma il profilo
+  leggero dell'AI lo offre, le nuove registrazioni prendono il video principale
+  e l'audio dal profilo leggero. Il video resta copiato senza ricodifica.
+- Se il profilo audio secondario si interrompe, la registrazione video torna al
+  profilo principale e riprova l'audio più tardi.
+
 ## 0.1.24
 
 - Il recupero dei rilevamenti già avviato riprende automaticamente dal punto salvato
