@@ -117,6 +117,14 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
             scan.observe(frame, at)
         self.assertEqual(detector.calls, 2)
 
+    async def test_stationary_vehicle_does_not_inherit_distant_motion(self):
+        mask = np.zeros((90, 160), dtype=bool)
+        vehicle = [0.65, 0.3, 0.2, 0.3]
+        mask[10:20, 10:30] = True
+        self.assertFalse(ai.moving_in_box(mask, vehicle))
+        mask[40:46, 115:122] = True
+        self.assertTrue(ai.moving_in_box(mask, vehicle))
+
     async def test_onvif_import_storage_and_nvr_contract(self):
         response = await self.ingress.get("/api/status")
         self.assertEqual(response.status, 200)

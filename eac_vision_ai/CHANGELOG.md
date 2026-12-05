@@ -1,5 +1,11 @@
 # Novità
 
+## 0.1.27
+
+- Un veicolo fermo non genera un evento solo perché si muove qualcosa in un'altra
+  parte dell'immagine. Per i veicoli in diretta serve movimento nella loro zona;
+  persone e animali mantengono la sensibilità precedente.
+
 ## 0.1.26
 
 - L'app iPhone può leggere e salvare le impostazioni AI generali e quelle di ogni

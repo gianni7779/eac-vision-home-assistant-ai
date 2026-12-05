@@ -81,6 +81,18 @@ def iou(a: list[float], b: list[float]) -> float:
     return inter / area if area > 0 else 0.0
 
 
+def moving_in_box(mask: np.ndarray, box: list[float]) -> bool:
+    """Reject stationary vehicles when motion came from another part of the frame."""
+    height, width = mask.shape[:2]
+    x, y, w, h = box
+    x0 = max(0, min(width, int(x * width)))
+    y0 = max(0, min(height, int(y * height)))
+    x1 = max(x0, min(width, int((x + w) * width + .999)))
+    y1 = max(y0, min(height, int((y + h) * height + .999)))
+    region = mask[y0:y1, x0:x1]
+    return region.size > 0 and np.count_nonzero(region) >= max(4, region.size * .025)
+
+
 class Detector:
     def __init__(self, path: Path):
         threads = max(1, min(4, (os.cpu_count() or 2) // 2))
@@ -395,7 +407,8 @@ class VisionAI:
         shift = (-.1, 0, .1)[int(cfg["sensitivity"])]
         for label in LABELS:
             minimum = (.46 if label == "animale" else .50) - shift
-            matches = [d for d in detections if d["label"] == label and cfg[label] and d["score"] >= minimum]
+            matches = [d for d in detections if d["label"] == label and cfg[label] and d["score"] >= minimum
+                       and (label != "veicolo" or moving_in_box(mask, d["box"]))]
             count = len(matches)
             if runtime["counts"][label] != count:
                 runtime["counts"][label] = count

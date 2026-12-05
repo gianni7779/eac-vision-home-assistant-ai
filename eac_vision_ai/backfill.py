@@ -19,7 +19,7 @@ import cv2
 import numpy as np
 
 import core
-from ai import Detector, LABELS, MODEL, iou
+from ai import Detector, LABELS, MODEL, iou, moving_in_box
 
 WIDTH, HEIGHT, FPS = 640, 360, 2
 FRAME_BYTES = WIDTH * HEIGHT * 3
@@ -130,7 +130,8 @@ class CameraScan:
         fraction = np.count_nonzero(mask) / mask.size
         if (.008, .003, .001)[sensitivity] < fraction < .85:
             self.motion_until = at + 3000
-        if at >= self.motion_until:
+        forced = at >= self.motion_until
+        if forced:
             if not self.force_every_ms or at - self.last_forced < self.force_every_ms:
                 return
             self.last_forced = at
@@ -141,7 +142,8 @@ class CameraScan:
             if not self.cfg.get(label, True):
                 continue
             minimum = (.46 if label == "animale" else .50) - shift
-            matches = [d for d in detections if d["label"] == label and d["score"] >= minimum]
+            matches = [d for d in detections if d["label"] == label and d["score"] >= minimum
+                       and (label != "veicolo" or moving_in_box(mask, d["box"]))]
             if not matches:
                 continue
             best = max(matches, key=lambda d: d["score"])
