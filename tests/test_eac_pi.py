@@ -103,6 +103,15 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(allowed.status, 200)
             self.assertEqual(await allowed.json(), body)
 
+    async def test_ai_accepts_five_cameras_with_per_camera_disable(self):
+        self.vision.ai = ai.VisionAI(self.vision)
+        response = await self.ingress.post("/api/ai/config", json={"max_cameras": 5})
+        self.assertEqual(response.status, 200)
+        self.assertEqual((await response.json())["max_cameras"], 5)
+        response = await self.ingress.post("/api/ai/config", json={"cam": self.cid, "detect": False})
+        self.assertEqual(response.status, 200)
+        self.assertFalse((await response.json())["cams"][self.cid]["detect"])
+
     async def test_focused_backfill_checks_still_frames_without_motion(self):
         class NoDetections:
             calls = 0
@@ -369,6 +378,32 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
         self.vision.cleanup_recordings()
         self.assertFalse(old.exists())
         self.assertTrue(new.exists())
+
+    async def test_protected_day_survives_retention_and_low_space(self):
+        self.vision.set_storage(str(core.MEDIA / "nas"), 3, 0)
+        folder = core.MEDIA / "nas" / self.cid
+        folder.mkdir()
+        pinned = folder / "2026-12-04_12-00-00.mp4"
+        disposable = folder / "2026-12-03_12-00-00.mp4"
+        pinned.write_bytes(b"keep")
+        disposable.write_bytes(b"delete")
+        old = time.time() - 5 * 86400
+        os.utime(pinned, (old, old))
+        os.utime(disposable, (old, old))
+        response = await self.ingress.post("/api/recordings/protection",
+                                           json={"cam": self.cid, "day": "2026-12-04", "protected": True})
+        self.assertEqual(response.status, 200)
+        self.assertEqual((await (await self.ingress.get("/api/status")).json())["protected_recordings"][self.cid],
+                         ["2026-12-04"])
+        with patch.object(core.shutil, "disk_usage", return_value=SimpleNamespace(total=100 * 1024**3,
+                                                                                    free=1 * 1024**3)):
+            self.vision.cleanup_recordings()
+        self.assertTrue(pinned.exists())
+        self.assertFalse(disposable.exists())
+        await self.ingress.post("/api/recordings/protection",
+                                json={"cam": self.cid, "day": "2026-12-04", "protected": False})
+        self.vision.cleanup_recordings()
+        self.assertFalse(pinned.exists())
 
     async def test_noise_index_is_available_to_web_and_iphone(self):
         self.vision.set_storage(str(core.MEDIA / "nas"), 3, 0)

@@ -30,7 +30,7 @@ GO_API = "http://127.0.0.1:11984"
 GO_RTSP = "rtsp://127.0.0.1:18554"
 MAX_CAMERAS = 16
 APP_NAME = "EAC Vision AI Home Assistant"
-APP_VERSION = "0.1.33"
+APP_VERSION = "0.1.34"
 FILE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}\.mp4$")
 
 
@@ -133,6 +133,7 @@ class Vision:
         self.config.setdefault("show_names", True)
         self.config.setdefault("retention_days", 3)
         self.config.setdefault("max_gb", 0)
+        self.config.setdefault("protected_recordings", {})
         # Latenza delle telecamere (secondi): i nomi dei file segnano quando ffmpeg apre il segmento,
         # ma i fotogrammi dentro arrivano in ritardo di quanto la telecamera impiega a inviare il video.
         # Le app mostrano l'orario vero dei fotogrammi sottraendolo dall'inizio di ogni segmento.
@@ -438,6 +439,30 @@ class Vision:
         self.config.update(storage_path=str(root), storage_id=marker, retention_days=retention_days, max_gb=max_gb)
         self.save()
 
+    def set_recording_protection(self, cid: str, day: str, protected: bool) -> dict:
+        if cid not in self.config["cameras"]:
+            raise ValueError("Telecamera non trovata")
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+            raise ValueError("Giorno non valido")
+        try:
+            datetime.strptime(day, "%Y-%m-%d")
+        except ValueError as exc:
+            raise ValueError("Giorno non valido") from exc
+        if protected and not self.recording_files(cid, day):
+            raise ValueError("Nessun filmato di questa telecamera nel giorno scelto")
+        protected_days = self.config.setdefault("protected_recordings", {})
+        days = set(protected_days.get(cid, []))
+        if protected:
+            days.add(day)
+        else:
+            days.discard(day)
+        if days:
+            protected_days[cid] = sorted(days)
+        else:
+            protected_days.pop(cid, None)
+        self.save()
+        return protected_days
+
     def motion_active(self, cid: str, cam: dict) -> bool:
         entity = cam.get("motion_entity", "")
         active = bool(entity and self.states.get(entity, {}).get("state") == "on" and not self.ha_error)
@@ -689,9 +714,12 @@ class Vision:
         limit = configured_limit or int(disk.total * .8)
         reserve = max(2 * 1024**3, int(disk.total * .05))
         free = disk.free
+        protected_days = self.config.get("protected_recordings", {})
         for path, stat in file_stats:
             try:
                 if path in active:
+                    continue
+                if path.name[:10] in protected_days.get(path.parent.name, []):
                     continue
                 if stat.st_mtime < cutoff or total > limit or free < reserve:
                     size = stat.st_size
@@ -730,6 +758,7 @@ class Vision:
                   "memory_available_mb": memory_available_mb(), "memory_paused": self.memory_paused,
                   "app_memory_mb": resources["memory_mb"], "app_cpu_percent": cpu,
                   "max_cameras": MAX_CAMERAS, "retention_days": self.config["retention_days"], "max_gb": self.config["max_gb"],
+                  "protected_recordings": self.config.get("protected_recordings", {}),
                   "latency": int(self.config.get("latency", 0) or 0),
                   "show_names": self.config["show_names"], "selected_order": list(self.config["selected"])}
         if include_key:

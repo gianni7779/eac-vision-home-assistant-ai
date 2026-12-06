@@ -1,5 +1,12 @@
 # Novità
 
+## 0.1.34
+
+- Scelta di 5 camere per il rilevamento AI; ogni camera può disattivare «Rileva»
+  senza interrompere la registrazione continua.
+- Protezione dei filmati per telecamera e giorno dalla pulizia automatica per
+  età o spazio, con pulsante in Registrazioni e elenco in Impostazioni → Archivio.
+
 ## 0.1.29
 
 - Il proxy HLS riprova automaticamente un segmento quando go2rtc restituisce

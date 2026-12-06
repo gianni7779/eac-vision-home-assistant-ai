@@ -297,7 +297,7 @@ async function update() {
     $('ha-label').textContent=state.ha_error?'Home Assistant non disponibile':'Home Assistant collegato';
     if(page==='settings'){renderSettings();loadAISettings()}
     if(page==='live')renderLive();
-    if(page==='recordings'&&firstLoad)loadRecordings();
+    if(page==='recordings'){renderRecordingProtection();if(firstLoad)loadRecordings()}
   } catch(error) { toast('Servizio non disponibile: '+error.message); }
 }
 function renderSettings() {
@@ -336,6 +336,7 @@ function renderSettings() {
   if(!storageDirty){$('storage-path').value=state.storage.path||'';$('retention-days').value=state.retention_days;$('max-gb').value=state.max_gb}
   $('storage-pill').textContent=state.storage.ready?'● Disco pronto':'● Disco non pronto';$('storage-pill').classList.toggle('ok',state.storage.ready);
   $('storage-message').textContent=state.storage.ready?`Spazio libero: ${state.storage.free_gb} GB · usato dalle registrazioni: ${state.storage.used_gb} GB`:state.storage.message;
+  renderProtectedDays();
   $('client-key').textContent=state.client_key;
   $('settings-live-budget').value=String(budget);
   $('show-camera-names').checked=state.show_names!==false;
@@ -356,6 +357,34 @@ async function saveStorage(event) {
   event.preventDefault();
   const body={path:$('storage-path').value.trim(),retention_days:Number($('retention-days').value),max_gb:Number($('max-gb').value)};
   try{await request('api/storage',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});storageDirty=false;toast('Archivio pronto');await update()}catch(error){toast(error.message)}
+}
+function renderRecordingProtection(){
+  const cid=$('record-cam').value,day=$('record-day').value;
+  const active=!!(cid&&day&&(state?.protected_recordings?.[cid]||[]).includes(day));
+  const button=$('record-protect');button.disabled=!cid||!day;
+  button.textContent=active?'✓ Giorno protetto · togli protezione':'Proteggi questo giorno';
+  button.setAttribute('aria-pressed',String(active));
+}
+function renderProtectedDays(){
+  const list=$('protected-days-list');list.replaceChildren();
+  const entries=Object.entries(state?.protected_recordings||{}).flatMap(([cid,days])=>days.map(day=>({cid,day})));
+  if(!entries.length){const empty=document.createElement('p');empty.className='muted';empty.textContent='Nessun giorno protetto.';list.append(empty);return}
+  for(const item of entries){
+    const row=document.createElement('div');row.className='camera-item';
+    const name=state.cameras.find(cam=>cam.id===item.cid)?.name||item.cid;
+    const label=document.createElement('strong');label.textContent=name+' · '+item.day;row.append(label);
+    const button=document.createElement('button');button.type='button';button.textContent='Togli protezione';
+    button.addEventListener('click',()=>saveRecordingProtection(item.cid,item.day,false));row.append(button);list.append(row);
+  }
+}
+async function saveRecordingProtection(cid,day,protectedDay){
+  try{
+    const result=await request('api/recordings/protection',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({cam:cid,day,protected:protectedDay})});
+    state.protected_recordings=result.protected_recordings;
+    renderRecordingProtection();renderProtectedDays();
+    toast(protectedDay?'Filmati del giorno protetti dalla pulizia automatica':'Protezione rimossa');
+  }catch(error){toast(error.message)}
 }
 function clipClock(segment) {
   const match = /^\d{4}-\d{2}-\d{2}_(\d{2})-(\d{2})-(\d{2})\.mp4$/.exec(segment.name);
@@ -515,7 +544,7 @@ async function loadRecordings() {
   if([...select.options].some(o=>o.value===old))select.value=old;
   preferredRecordingCam=null;
   const daySelect=$('record-day');
-  if(!select.value){daySelect.replaceChildren();showRecordingState('Configura una telecamera ONVIF per vedere le registrazioni.');return}
+  if(!select.value){daySelect.replaceChildren();renderRecordingProtection();showRecordingState('Configura una telecamera ONVIF per vedere le registrazioni.');return}
   const token=++recordingLoad;
   try{
     const days=await request('api/days/'+encodeURIComponent(select.value));
@@ -523,6 +552,7 @@ async function loadRecordings() {
     const previous=preferredRecordingDay||daySelect.value;daySelect.replaceChildren();
     for(const item of days){const opt=document.createElement('option');opt.value=item.day;opt.textContent=item.day;daySelect.append(opt)}
     if([...daySelect.options].some(o=>o.value===previous))daySelect.value=previous;
+    renderRecordingProtection();
     if(preferredRecordingSecond!=null && previous && daySelect.value!==previous){
       $('record-summary').textContent='Il video dell’evento è in preparazione…';scheduleEventRecordingRetry();return;
     }
@@ -532,6 +562,7 @@ async function loadRecordings() {
 }
 async function loadSegments() {
   const cid=$('record-cam').value,day=$('record-day').value,token=++recordingLoad;
+  renderRecordingProtection();
   stopRecordingPlayback();
   recordingEvents=[];recordingNoise=[];$('timeline-events').replaceChildren();$('timeline-noise').replaceChildren();
   if(!cid||!day){showRecordingState('Nessuna registrazione disponibile. Controlla che la registrazione continua e il disco siano attivi.');return}
@@ -702,6 +733,7 @@ $('show-camera-names').addEventListener('change',async event=>{
   catch(error){event.target.checked=!event.target.checked;toast(error.message)}
 });
 $('record-cam').addEventListener('change',loadRecordings);$('record-day').addEventListener('change',loadSegments);$('record-refresh').addEventListener('click',loadRecordings);
+$('record-protect').addEventListener('click',()=>{const cid=$('record-cam').value,day=$('record-day').value;if(cid&&day)saveRecordingProtection(cid,day,!((state?.protected_recordings?.[cid]||[]).includes(day)))});
 for(const [id,step] of [['record-prev',1],['record-next',-1]])$(id).addEventListener('click',()=>{
   const select=$('record-day'),next=select.selectedIndex+step;
   if(next>=0&&next<select.options.length){select.selectedIndex=next;loadSegments()}

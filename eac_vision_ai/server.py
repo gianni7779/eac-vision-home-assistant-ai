@@ -133,6 +133,18 @@ async def set_storage(request: web.Request) -> web.Response:
     return web.json_response(v.storage_status())
 
 
+async def set_recording_protection(request: web.Request) -> web.Response:
+    body = await request.json()
+    if not isinstance(body.get("protected"), bool):
+        raise web.HTTPBadRequest(text="Scelta di protezione non valida")
+    try:
+        result = vision(request).set_recording_protection(str(body.get("cam", "")),
+                                                          str(body.get("day", "")), body["protected"])
+    except ValueError as exc:
+        raise web.HTTPBadRequest(text=str(exc)) from exc
+    return web.json_response({"protected_recordings": result})
+
+
 async def set_client_key(request: web.Request) -> web.Response:
     body = await request.json()
     try:
@@ -441,6 +453,7 @@ def make_ingress(v: Vision) -> web.Application:
     app.router.add_post("/api/refresh", refresh)
     app.router.add_post("/api/cameras/{cid}", set_camera)
     app.router.add_post("/api/storage", set_storage)
+    app.router.add_post("/api/recordings/protection", set_recording_protection)
     app.router.add_post("/api/client-key", set_client_key)
     app.router.add_post("/api/view", set_view)
     app.router.add_post("/api/view/order", set_view_order)
