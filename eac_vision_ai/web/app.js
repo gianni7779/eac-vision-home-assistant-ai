@@ -611,7 +611,15 @@ async function loadAISettings(){
       const select=document.createElement('select');
       for(const [value,label] of [[0,'Bassa'],[1,'Normale'],[2,'Alta']]){const option=document.createElement('option');option.value=value;option.textContent=label;select.append(option)}
       select.value=String(cam.sensitivity);select.addEventListener('change',()=>saveAI({cam:id,sensitivity:Number(select.value)}));
-      const wrapper=document.createElement('label');wrapper.append('Sensibilità ',select);options.append(wrapper);box.append(options);list.append(box);
+      const wrapper=document.createElement('label');wrapper.append('Sensibilità ',select);options.append(wrapper);
+      const cadence=document.createElement('select');
+      for(const [value,label] of [[1500,'Rapido · 1,5 s'],[2500,'Bilanciato · 2,5 s'],[4000,'Risparmio · 4 s']]){
+        const option=document.createElement('option');option.value=value;option.textContent=label;cadence.append(option);
+      }
+      cadence.value=String(cam.idle_interval_ms||1500);
+      cadence.addEventListener('change',()=>saveAI({cam:id,idle_interval_ms:Number(cadence.value)}));
+      const cadenceLabel=document.createElement('label');cadenceLabel.append('Controllo senza movimento ',cadence);
+      options.append(cadenceLabel);box.append(options);list.append(box);
     }
   }catch(error){$('ai-status').textContent='AI non disponibile: '+error.message}
 }

@@ -111,6 +111,9 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
         response = await self.ingress.post("/api/ai/config", json={"cam": self.cid, "detect": False})
         self.assertEqual(response.status, 200)
         self.assertFalse((await response.json())["cams"][self.cid]["detect"])
+        response = await self.ingress.post("/api/ai/config", json={"cam": self.cid, "idle_interval_ms": 4000})
+        self.assertEqual(response.status, 200)
+        self.assertEqual((await response.json())["cams"][self.cid]["idle_interval_ms"], 4000)
 
     async def test_focused_backfill_checks_still_frames_without_motion(self):
         class NoDetections:
@@ -175,8 +178,12 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(detector.events()), 1)
 
     async def test_quiet_camera_is_sampled_without_alerting_on_static_person(self):
+        ffmpeg_args = ai.ai_ffmpeg_args("rtsp://127.0.0.1/example")
+        self.assertIn("fps=3", ffmpeg_args[ffmpeg_args.index("-vf") + 1])
         self.assertTrue(ai.should_queue_frame(False, 1000, 2500))
         self.assertFalse(ai.should_queue_frame(False, 1000, 2400))
+        self.assertFalse(ai.should_queue_frame(False, 1000, 2500, 4000))
+        self.assertTrue(ai.should_queue_frame(False, 1000, 5000, 4000))
         self.assertTrue(ai.should_queue_frame(True, 1000, 1333))
         self.vision.ai = ai.VisionAI(self.vision)
         detector = self.vision.ai

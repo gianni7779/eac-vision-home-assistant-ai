@@ -20,6 +20,7 @@ import aiohttp
 import core
 
 MODEL = Path(os.environ.get("EAC_AI_MODEL", "/opt/eac/ai/yolox_tiny.onnx"))
+AI_INPUT_FPS = 3
 EVENT_ID = re.compile(r"^\d{8}-\d{6}-[a-f0-9]{8}$")
 LABELS = ("persona", "veicolo", "animale")
 CLASSES = {0: "persona", 1: "veicolo", 2: "veicolo", 3: "veicolo", 5: "veicolo", 7: "veicolo",
@@ -46,7 +47,7 @@ def ai_ffmpeg_args(url: str) -> list[str]:
     return [core.FFMPEG, "-hide_banner", "-loglevel", "error", "-nostdin",
             "-threads", "1", "-rtsp_transport", "tcp", "-i", url,
             "-map", "0:v:0", "-an", "-sn", "-vf",
-            "fps=5,scale=640:360:force_original_aspect_ratio=decrease:flags=bilinear,pad=640:360:(ow-iw)/2:(oh-ih)/2",
+            f"fps={AI_INPUT_FPS},scale=640:360:force_original_aspect_ratio=decrease:flags=bilinear,pad=640:360:(ow-iw)/2:(oh-ih)/2",
             "-pix_fmt", "bgr24", "-threads:v", "1", "-f", "rawvideo", "pipe:1"]
 
 
@@ -106,9 +107,9 @@ def box_moved(first: list[float], current: list[float], distance: float = .03) -
             or abs(first[1] + first[3] / 2 - current[1] - current[3] / 2) >= distance)
 
 
-def should_queue_frame(motion: bool, last_queued: int, now: int) -> bool:
+def should_queue_frame(motion: bool, last_queued: int, now: int, idle_interval_ms: int = 1500) -> bool:
     # A quiet full-frame motion gate must not make a distant person invisible.
-    return now - last_queued >= (333 if motion else 1500)
+    return now - last_queued >= (333 if motion else idle_interval_ms)
 
 
 class Detector:
@@ -190,7 +191,7 @@ class VisionAI:
 
     def cam_config(self, cid: str) -> dict:
         cam = self.config["cams"].setdefault(cid, {})
-        for name, default in (("detect", True), ("sensitivity", 1), ("persona", True),
+        for name, default in (("detect", True), ("sensitivity", 1), ("idle_interval_ms", 1500), ("persona", True),
                               ("veicolo", True), ("animale", True)):
             cam.setdefault(name, default)
         return cam
@@ -355,7 +356,8 @@ class VisionAI:
                     if motion != runtime["motion"]:
                         runtime["motion"] = motion
                         self.changed()
-                    if should_queue_frame(motion, runtime["last_queued"], now):
+                    if should_queue_frame(motion, runtime["last_queued"], now,
+                                          int(self.cam_config(cid)["idle_interval_ms"])):
                         self.pending[cid] = (frame.copy(), mask, now, not motion)
                         runtime["last_queued"] = now
             except asyncio.CancelledError:
@@ -651,6 +653,7 @@ class VisionAI:
             cfg = self.cam_config(cid)
             runtime = self.runtime.get(cid, {})
             cams[cid] = {"name": cam["name"], "detect": cfg["detect"], "sensitivity": cfg["sensitivity"],
+                         "idle_interval_ms": cfg["idle_interval_ms"],
                          "labels": {label: cfg[label] for label in LABELS}, "watching": runtime.get("watching", False),
                          "error": runtime.get("error", ""), "motion": runtime.get("motion", False),
                          "source": "Profilo ONVIF leggero" if cid in self.low_streams else "Profilo principale",
@@ -707,6 +710,11 @@ class VisionAI:
                 if value not in (0, 1, 2):
                     raise ValueError("Sensibilità non valida")
                 cfg["sensitivity"] = value
+            if "idle_interval_ms" in body:
+                value = int(body["idle_interval_ms"])
+                if value not in (1500, 2500, 4000):
+                    raise ValueError("Frequenza di controllo non valida")
+                cfg["idle_interval_ms"] = value
         self.save()
         self.changed()
         return self.state()

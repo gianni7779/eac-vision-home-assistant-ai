@@ -1,5 +1,15 @@
 # Novità
 
+## 0.1.38
+
+- Il decoder AI invia 3 invece di 5 fotogrammi al secondo per telecamera.
+  Il controllo periodico ogni 1,5 secondi e l'analisi rapida durante il
+  movimento restano attivi; diminuiscono i fotogrammi elaborati solo per
+  calcolare il movimento. L'effetto sul carico CPU dipende dal flusso video.
+- Nelle impostazioni AI ogni camera può scegliere la frequenza del controllo
+  senza movimento: Rapido (1,5 s), Bilanciato (2,5 s) o Risparmio (4 s).
+  Il valore predefinito resta Rapido, così non si perde la frequenza attuale.
+
 ## 0.1.37
 
 - Ogni telecamera AI viene controllata periodicamente anche quando il movimento
