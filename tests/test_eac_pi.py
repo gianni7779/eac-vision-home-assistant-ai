@@ -103,11 +103,11 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(allowed.status, 200)
             self.assertEqual(await allowed.json(), body)
 
-    async def test_ai_accepts_five_cameras_with_per_camera_disable(self):
+    async def test_ai_accepts_six_cameras_with_per_camera_disable(self):
         self.vision.ai = ai.VisionAI(self.vision)
-        response = await self.ingress.post("/api/ai/config", json={"max_cameras": 5})
+        response = await self.ingress.post("/api/ai/config", json={"max_cameras": 6})
         self.assertEqual(response.status, 200)
-        self.assertEqual((await response.json())["max_cameras"], 5)
+        self.assertEqual((await response.json())["max_cameras"], 6)
         response = await self.ingress.post("/api/ai/config", json={"cam": self.cid, "detect": False})
         self.assertEqual(response.status, 200)
         self.assertFalse((await response.json())["cams"][self.cid]["detect"])

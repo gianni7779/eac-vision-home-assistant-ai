@@ -1,5 +1,10 @@
 # Novità
 
+## 0.1.35
+
+- Scelta di 6 telecamere analizzate insieme nelle impostazioni AI. La disattivazione
+  di «Rileva» resta disponibile per ogni telecamera e non ferma la registrazione H24.
+
 ## 0.1.34
 
 - Scelta di 5 camere per il rilevamento AI; ogni camera può disattivare «Rileva»
