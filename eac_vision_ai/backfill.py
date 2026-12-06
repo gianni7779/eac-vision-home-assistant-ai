@@ -211,6 +211,7 @@ def main() -> None:
     parser.add_argument("--force-every-ms", type=int, default=0,
                         help="Also analyze a still frame every N milliseconds, even without motion")
     parser.add_argument("--rescan", action="store_true", help="Use a separate checkpoint for the focused scan")
+    parser.add_argument("--camera", help="Scan only this configured camera ID")
     args = parser.parse_args()
     datetime.strptime(args.day, "%Y-%m-%d")
     if not (0 <= args.from_hour < args.to_hour <= 24 and 2 <= args.fps <= 5
@@ -218,6 +219,8 @@ def main() -> None:
         parser.error("Invalid scan hours, frame rate or forced analysis interval")
     cv2.setNumThreads(1)
     vision = core.Vision()
+    if args.camera and args.camera not in vision.config["cameras"]:
+        parser.error("Camera not configured")
     root = vision.storage_root(require_space=False)
     if not root:
         raise SystemExit("Recording disk/NAS not mounted")
@@ -225,7 +228,8 @@ def main() -> None:
     detector = Detector(MODEL)
     day_dir = core.DATA / "ai_events" / args.day
     day_dir.mkdir(parents=True, exist_ok=True)
-    tag = (f"detail_{args.from_hour:02d}-{args.to_hour:02d}_" if args.rescan else "")
+    tag = (f"camera_{args.camera}_" if args.camera else "")
+    tag += (f"detail_{args.from_hour:02d}-{args.to_hour:02d}_" if args.rescan else "")
     progress_path = core.DATA / ("ai_backfill_" + tag + args.day + ".json")
     progress = load_json(progress_path)
     progress.setdefault("day", args.day)
@@ -239,6 +243,8 @@ def main() -> None:
     # A standalone archive job does not connect to Home Assistant/go2rtc, so
     # Vision.sources is intentionally empty; use the persisted camera list.
     for cid, cam in vision.config["cameras"].items():
+        if args.camera and cid != args.camera:
+            continue
         cfg = ai_cfg.get("cams", {}).get(cid, {})
         if not cfg.get("detect", True):
             continue

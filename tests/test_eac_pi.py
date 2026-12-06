@@ -202,6 +202,20 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("--rescan", jobs[0][1])
         self.assertNotIn("--rescan", jobs[1][1])
 
+    async def test_restart_prioritizes_entrance_evening_over_other_archives(self):
+        root = Path(self.temp.name)
+        today = time.strftime("%Y-%m-%d")
+        (root / f"ai_backfill_{today}.json").write_text('{"finished":false}')
+        for hours in ("00-17", "17-24"):
+            (root / f"ai_backfill_camera_{self.cid}_detail_{hours}_{today}.json").write_text('{"finished":false}')
+        with patch.object(resume_backfill, "DATA", root):
+            jobs = resume_backfill.pending_jobs()
+        self.assertEqual(len(jobs), 2)
+        self.assertEqual(jobs[0][1][jobs[0][1].index("--from-hour") + 1], "17")
+        self.assertEqual(jobs[1][1][jobs[1][1].index("--from-hour") + 1], "0")
+        self.assertEqual(jobs[0][1][jobs[0][1].index("--camera") + 1], self.cid)
+        self.assertTrue(all("--camera" in job[1] for job in jobs))
+
     async def test_onvif_import_storage_and_nvr_contract(self):
         response = await self.ingress.get("/api/status")
         self.assertEqual(response.status, 200)

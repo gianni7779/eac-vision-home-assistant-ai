@@ -1,5 +1,10 @@
 # Novità
 
+## 0.1.36
+
+- Recupero storico selettivo per una sola telecamera, con checkpoint separato:
+  permette di riesaminare Entrata senza usare CPU per le altre camere.
+
 ## 0.1.35
 
 - Scelta di 6 telecamere analizzate insieme nelle impostazioni AI. La disattivazione
