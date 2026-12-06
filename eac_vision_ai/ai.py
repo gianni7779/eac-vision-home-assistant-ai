@@ -100,6 +100,12 @@ def relevant_motion(label: str, detection: dict, mask: np.ndarray) -> bool:
     return True
 
 
+def box_moved(first: list[float], current: list[float], distance: float = .03) -> bool:
+    """Require a low-confidence person to travel, not just move inside one fixed box."""
+    return (abs(first[0] + first[2] / 2 - current[0] - current[2] / 2) >= distance
+            or abs(first[1] + first[3] / 2 - current[1] - current[3] / 2) >= distance)
+
+
 class Detector:
     def __init__(self, path: Path):
         threads = max(1, min(4, (os.cpu_count() or 2) // 2))
@@ -425,16 +431,19 @@ class VisionAI:
             best = max(matches, key=lambda d: d["score"])
             track = runtime["tracks"].get(label)
             if not track:
-                track = {"hits": 0, "first": at, "last": at, "event": None}
+                track = {"hits": 0, "first": at, "last": at, "event": None,
+                         "origin_box": best["box"], "moved": False}
                 runtime["tracks"][label] = track
             if track["event"] is None:
                 # The full-frame motion gate already admitted this image. Requiring
                 # movement inside the detected box again loses slow or paused people.
                 if at - track["first"] > 4000:
-                    track.update(hits=0, first=at)
+                    track.update(hits=0, first=at, origin_box=best["box"], moved=False)
                 track["hits"] += 1
+                track["moved"] = track["moved"] or box_moved(track["origin_box"], best["box"])
             track["last"] = at
-            if track["event"] is None and track["hits"] >= 2:
+            if (track["event"] is None and track["hits"] >= 2
+                    and (label != "persona" or best["score"] >= .60 or track["moved"])):
                 track["event"] = self.publish(cid, label, best, frame, track["first"])
             elif track["event"] is not None and best["score"] > track["event"]["score"]:
                 track["event"]["score"] = round(best["score"], 2)

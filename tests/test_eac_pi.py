@@ -137,6 +137,51 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
         mask[:] = False
         self.assertTrue(ai.relevant_motion("persona", {**tentative, "score": .62}, mask))
 
+    async def test_rotating_fan_does_not_create_person_event(self):
+        self.vision.ai = ai.VisionAI(self.vision)
+        detector = self.vision.ai
+        detector.runtime[self.cid] = {"counts": dict.fromkeys(ai.LABELS, 0), "tracks": {}}
+        frame = np.zeros((360, 640, 3), dtype=np.uint8)
+        mask = np.ones((90, 160), dtype=bool)
+        at = int(time.time() * 1000)
+        # Boxes measured from repeated Sottotenda fan events on 6 December.
+        boxes = ([.8723, .2912, .0826, .2389],
+                 [.8933, .2930, .0595, .2310],
+                 [.8977, .2935, .0558, .2248])
+        for index, box in enumerate(boxes):
+            detector.follow(self.cid, frame, mask, at + index * 400,
+                            [{"label": "persona", "score": .50, "box": box}])
+        self.assertEqual(detector.events(), [])
+
+    async def test_low_confidence_person_walking_still_creates_event(self):
+        self.vision.ai = ai.VisionAI(self.vision)
+        detector = self.vision.ai
+        detector.runtime[self.cid] = {"counts": dict.fromkeys(ai.LABELS, 0), "tracks": {}}
+        frame = np.zeros((360, 640, 3), dtype=np.uint8)
+        mask = np.ones((90, 160), dtype=bool)
+        at = int(time.time() * 1000)
+        for index, x in enumerate((.20, .22, .25)):
+            detector.follow(self.cid, frame, mask, at + index * 400,
+                            [{"label": "persona", "score": .50, "box": [x, .1, .2, .7]}])
+        self.assertEqual(len(detector.events()), 1)
+
+    async def test_backfill_rejects_stationary_fan_person_event(self):
+        class FanDetector:
+            def infer(self, _frame):
+                return [{"label": "persona", "score": .52,
+                         "box": [.89, .29, .06, .23]}]
+
+        root = Path(self.temp.name)
+        scan = backfill.CameraScan(self.cid, "Sottotenda", {}, FanDetector(),
+                                   "2026-12-04", root, [])
+        scan.observe(np.zeros((360, 640, 3), dtype=np.uint8), 0)
+        for at, x in ((500, 568), (1000, 575), (1500, 570)):
+            frame = np.zeros((360, 640, 3), dtype=np.uint8)
+            frame[120:155, x:x + 15] = 255
+            scan.observe(frame, at)
+        scan.finish()
+        self.assertEqual(scan.new_events, 0)
+
     async def test_restart_resumes_focused_scan_before_general_scan(self):
         root = Path(self.temp.name)
         today = time.strftime("%Y-%m-%d")

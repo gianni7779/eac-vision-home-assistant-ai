@@ -19,7 +19,7 @@ import cv2
 import numpy as np
 
 import core
-from ai import Detector, LABELS, MODEL, iou, relevant_motion
+from ai import Detector, LABELS, MODEL, box_moved, iou, relevant_motion
 
 WIDTH, HEIGHT, FPS = 640, 360, 2
 FRAME_BYTES = WIDTH * HEIGHT * 3
@@ -82,7 +82,7 @@ class CameraScan:
 
     def finish_track(self, label: str) -> None:
         track = self.tracks.pop(label, None)
-        if not track or track["hits"] < 2:
+        if not track or track["hits"] < 2 or (label == "persona" and not track["qualified"]):
             return
         first, last = track["first"], track["last"]
         if datetime.fromtimestamp(first / 1000).strftime("%Y-%m-%d") != self.day:
@@ -154,10 +154,13 @@ class CameraScan:
                 track = None
             if not track:
                 track = {"first": at, "last": at, "hits": 0, "score": 0.0,
-                         "box": best["box"], "frame": frame.copy()}
+                         "box": best["box"], "origin_box": best["box"],
+                         "qualified": False, "frame": frame.copy()}
                 self.tracks[label] = track
             track["last"] = at
             track["hits"] += 1
+            if label == "persona" and (best["score"] >= .60 or box_moved(track["origin_box"], best["box"])):
+                track["qualified"] = True
             if best["score"] > track["score"]:
                 track["score"] = best["score"]
                 track["box"] = best["box"]
