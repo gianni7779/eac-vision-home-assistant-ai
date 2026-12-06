@@ -106,6 +106,11 @@ def box_moved(first: list[float], current: list[float], distance: float = .03) -
             or abs(first[1] + first[3] / 2 - current[1] - current[3] / 2) >= distance)
 
 
+def should_queue_frame(motion: bool, last_queued: int, now: int) -> bool:
+    # A quiet full-frame motion gate must not make a distant person invisible.
+    return now - last_queued >= (333 if motion else 1500)
+
+
 class Detector:
     def __init__(self, path: Path):
         threads = max(1, min(4, (os.cpu_count() or 2) // 2))
@@ -168,7 +173,7 @@ class VisionAI:
         self.status_text = "Avvio del modello AI…"
         self.rev = 1
         self.change = asyncio.Event()
-        self.pending: dict[str, tuple[np.ndarray, np.ndarray, int]] = {}
+        self.pending: dict[str, tuple[np.ndarray, np.ndarray, int, bool]] = {}
         self.watchers: dict[str, asyncio.Task] = {}
         self.watch_inputs: dict[str, str] = {}
         self.low_streams: dict[str, str] = {}
@@ -350,8 +355,8 @@ class VisionAI:
                     if motion != runtime["motion"]:
                         runtime["motion"] = motion
                         self.changed()
-                    if motion and now - runtime["last_queued"] >= 333:
-                        self.pending[cid] = (frame.copy(), mask, now)
+                    if should_queue_frame(motion, runtime["last_queued"], now):
+                        self.pending[cid] = (frame.copy(), mask, now, not motion)
                         runtime["last_queued"] = now
             except asyncio.CancelledError:
                 raise
@@ -386,7 +391,7 @@ class VisionAI:
                 if self.pending.get(cid) is not item:
                     continue
                 self.pending.pop(cid, None)
-                frame, mask, at = item
+                frame, mask, at, idle = item
                 start = time.monotonic()
                 try:
                     detections = await asyncio.to_thread(self.detector.infer, frame)
@@ -401,7 +406,7 @@ class VisionAI:
                 runtime["last_infer"] = at
                 runtime["inferences"] += 1
                 try:
-                    self.follow(cid, frame, mask, at, detections)
+                    self.follow(cid, frame, mask, at, detections, idle=idle)
                 except Exception as exc:
                     runtime["error"] = "Evento AI: " + type(exc).__name__
                     self.status_text = "Errore evento AI: " + type(exc).__name__
@@ -414,7 +419,8 @@ class VisionAI:
                 print("EAC Vision AI: archivio eventi: " + repr(exc)[:240], flush=True)
                 self.changed()
 
-    def follow(self, cid: str, frame: np.ndarray, mask: np.ndarray, at: int, detections: list[dict]):
+    def follow(self, cid: str, frame: np.ndarray, mask: np.ndarray, at: int,
+               detections: list[dict], idle: bool = False):
         runtime = self.runtime[cid]
         cfg = self.cam_config(cid)
         shift = (-.1, 0, .1)[int(cfg["sensitivity"])]
@@ -432,17 +438,20 @@ class VisionAI:
             track = runtime["tracks"].get(label)
             if not track:
                 track = {"hits": 0, "first": at, "last": at, "event": None,
-                         "origin_box": best["box"], "moved": False}
+                         "origin_box": best["box"], "moved": False, "motion_seen": False}
                 runtime["tracks"][label] = track
             if track["event"] is None:
                 # The full-frame motion gate already admitted this image. Requiring
                 # movement inside the detected box again loses slow or paused people.
                 if at - track["first"] > 4000:
-                    track.update(hits=0, first=at, origin_box=best["box"], moved=False)
+                    track.update(hits=0, first=at, origin_box=best["box"],
+                                 moved=False, motion_seen=False)
                 track["hits"] += 1
                 track["moved"] = track["moved"] or box_moved(track["origin_box"], best["box"])
+                track["motion_seen"] = track["motion_seen"] or not idle
             track["last"] = at
             if (track["event"] is None and track["hits"] >= 2
+                    and (track["motion_seen"] or track["moved"])
                     and (label != "persona" or best["score"] >= .60 or track["moved"])):
                 track["event"] = self.publish(cid, label, best, frame, track["first"])
             elif track["event"] is not None and best["score"] > track["event"]["score"]:

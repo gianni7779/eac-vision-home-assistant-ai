@@ -174,6 +174,26 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
                             [{"label": "persona", "score": .50, "box": [x, .1, .2, .7]}])
         self.assertEqual(len(detector.events()), 1)
 
+    async def test_quiet_camera_is_sampled_without_alerting_on_static_person(self):
+        self.assertTrue(ai.should_queue_frame(False, 1000, 2500))
+        self.assertFalse(ai.should_queue_frame(False, 1000, 2400))
+        self.assertTrue(ai.should_queue_frame(True, 1000, 1333))
+        self.vision.ai = ai.VisionAI(self.vision)
+        detector = self.vision.ai
+        detector.runtime[self.cid] = {"counts": dict.fromkeys(ai.LABELS, 0), "tracks": {}}
+        frame = np.zeros((360, 640, 3), dtype=np.uint8)
+        mask = np.zeros((90, 160), dtype=bool)
+        at = int(time.time() * 1000)
+        still = [{"label": "persona", "score": .85, "box": [.2, .1, .2, .5]}]
+        for offset in (0, 1500, 3000):
+            detector.follow(self.cid, frame, mask, at + offset, still, idle=True)
+        self.assertEqual(detector.events(), [])
+        walking = [{"label": "persona", "score": .85, "box": [.24, .1, .2, .5]}]
+        detector.follow(self.cid, frame, mask, at + 4500, walking, idle=True)
+        walking = [{"label": "persona", "score": .85, "box": [.28, .1, .2, .5]}]
+        detector.follow(self.cid, frame, mask, at + 6000, walking, idle=True)
+        self.assertEqual(len(detector.events()), 1)
+
     async def test_backfill_rejects_stationary_fan_person_event(self):
         class FanDetector:
             def infer(self, _frame):

@@ -1,5 +1,13 @@
 # Novità
 
+## 0.1.37
+
+- Ogni telecamera AI viene controllata periodicamente anche quando il movimento
+  occupa una parte troppo piccola dell'immagine per attivare il filtro rapido.
+  In presenza di movimento resta il controllo più frequente.
+- Le analisi periodiche richiedono lo spostamento del soggetto prima di creare
+  un evento, per ridurre i falsi allarmi su oggetti fermi.
+
 ## 0.1.36
 
 - Recupero storico selettivo per una sola telecamera, con checkpoint separato:
