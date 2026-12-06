@@ -8,7 +8,7 @@ let reorderMode = false, moveSource = null, savingOrder = false;
 let recordingSegments = [], recordingEvents = [], recordingNoise = [], recordingIndex = -1, pendingSeek = 0, recordingLoad = 0;
 let previewIndex = -1, previewOffset = 0, previewLast = 0, previewDragging = false, previewSecond = 0, skipTimelineClick = false;
 let detailCamId = null, detailPlayer = null, detailCams = [], detailAudioAvailable = false, detailAudioChecked = false, detailAudioOn = false, preferredRecordingCam = null;
-let aiState = null, eventCursor = 0, preferredRecordingDay = null, preferredRecordingSecond = null;
+let aiState = null, eventCursor = 0, eventRequest = 0, preferredRecordingDay = null, preferredRecordingSecond = null;
 let eventRetryTimer = 0, eventRetryDeadline = 0;
 let budget = Number(localStorage.getItem('eac-live-budget') || '4');
 if (![4, 8, 16].includes(budget)) budget = 4;
@@ -589,15 +589,19 @@ async function saveAI(body){
   catch(error){toast(error.message);await loadAISettings()}
 }
 async function loadEvents(more=false){
+  const requestId=++eventRequest;
   if(!more){eventCursor=0;$('events-list').replaceChildren()}
   $('events-status').textContent='Caricamento eventi…';
   const params=new URLSearchParams({cam:$('events-cam').value,label:$('events-label').value,limit:'60'});
-  if(more&&eventCursor)params.set('before',String(eventCursor));
+  const day=$('events-day').value;
+  if(day)params.set('day',day);
+  else if(more&&eventCursor)params.set('before',String(eventCursor));
   try{
     const events=await request('api/ai/events?'+params);
-    if(page!=='events')return;
+    if(page!=='events'||requestId!==eventRequest)return;
+    if(day)events.sort((a,b)=>b.start-a.start);
     $('events-status').textContent=events.length?`${events.length} eventi caricati`:'Nessun evento per questi filtri';
-    $('events-more').hidden=events.length<60;
+    $('events-more').hidden=Boolean(day)||events.length<60;
     if(events.length)eventCursor=events[events.length-1].start;
     for(const ev of events){
       const card=document.createElement('article');card.className='event-card';
@@ -610,7 +614,7 @@ async function loadEvents(more=false){
       const live=document.createElement('button');live.textContent='◉ Live';live.addEventListener('click',()=>{setPage('live');openCameraDetail(ev.cam)});actions.append(live);
       body.append(actions);card.append(body);$('events-list').append(card);
     }
-  }catch(error){$('events-status').textContent='Impossibile caricare gli eventi: '+error.message}
+  }catch(error){if(requestId===eventRequest)$('events-status').textContent='Impossibile caricare gli eventi: '+error.message}
 }
 function openEventRecording(ev){
   const at=new Date(ev.start);
@@ -632,6 +636,7 @@ $('ai-max-cameras').addEventListener('change',event=>saveAI({max_cameras:Number(
 $('ai-latency').addEventListener('change',event=>saveAI({latency:Math.max(0,Math.min(30,Number(event.target.value)||0))}));
 $('events-cam').addEventListener('change',()=>loadEvents());
 $('events-label').addEventListener('change',()=>loadEvents());
+$('events-day').addEventListener('change',()=>loadEvents());
 $('events-refresh').addEventListener('click',()=>loadEvents());
 $('events-more').addEventListener('click',()=>loadEvents(true));
 $('detail-close').addEventListener('click',()=>closeCameraDetail());
