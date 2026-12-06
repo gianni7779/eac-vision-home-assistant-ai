@@ -126,6 +126,17 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
         mask[40:46, 115:122] = True
         self.assertTrue(ai.moving_in_box(mask, vehicle))
 
+    async def test_low_confidence_person_requires_local_motion(self):
+        mask = np.zeros((90, 160), dtype=bool)
+        box = [.6, .3, .2, .4]
+        mask[10:20, 10:30] = True
+        tentative = {"label": "persona", "score": .44, "box": box}
+        self.assertFalse(ai.relevant_motion("persona", tentative, mask))
+        mask[40:48, 105:115] = True
+        self.assertTrue(ai.relevant_motion("persona", tentative, mask))
+        mask[:] = False
+        self.assertTrue(ai.relevant_motion("persona", {**tentative, "score": .62}, mask))
+
     async def test_restart_resumes_focused_scan_before_general_scan(self):
         root = Path(self.temp.name)
         today = time.strftime("%Y-%m-%d")

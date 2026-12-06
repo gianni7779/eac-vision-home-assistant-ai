@@ -82,7 +82,7 @@ def iou(a: list[float], b: list[float]) -> float:
 
 
 def moving_in_box(mask: np.ndarray, box: list[float]) -> bool:
-    """Reject stationary vehicles when motion came from another part of the frame."""
+    """Check whether movement belongs to the detected object rather than elsewhere."""
     height, width = mask.shape[:2]
     x, y, w, h = box
     x0 = max(0, min(width, int(x * width)))
@@ -91,6 +91,13 @@ def moving_in_box(mask: np.ndarray, box: list[float]) -> bool:
     y1 = max(y0, min(height, int((y + h) * height + .999)))
     region = mask[y0:y1, x0:x1]
     return region.size > 0 and np.count_nonzero(region) >= max(4, region.size * .025)
+
+
+def relevant_motion(label: str, detection: dict, mask: np.ndarray) -> bool:
+    """Keep low-confidence moving people, but ignore static lookalikes elsewhere."""
+    if label == "veicolo" or (label == "persona" and detection["score"] < .60):
+        return moving_in_box(mask, detection["box"])
+    return True
 
 
 class Detector:
@@ -408,7 +415,7 @@ class VisionAI:
         for label in LABELS:
             minimum = (.46 if label == "animale" else .50) - shift
             matches = [d for d in detections if d["label"] == label and cfg[label] and d["score"] >= minimum
-                       and (label != "veicolo" or moving_in_box(mask, d["box"]))]
+                       and relevant_motion(label, d, mask)]
             count = len(matches)
             if runtime["counts"][label] != count:
                 runtime["counts"][label] = count
