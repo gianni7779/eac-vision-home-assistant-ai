@@ -140,6 +140,15 @@ def fragment_parameter_sets(fragment: bytes) -> dict[int, bytes]:
     return found
 
 
+def has_parameter_sets(fragment: bytes) -> bool:
+    """True when the fragment carries VPS, SPS and PPS (so the real size can be read)."""
+    try:
+        found = fragment_parameter_sets(fragment)
+    except (ValueError, IndexError, struct.error):
+        return False
+    return all(kind in found for kind in (32, 33, 34))
+
+
 def needed_fix(init: bytes, fragment: bytes) -> dict[int, bytes] | None:
     """The real parameter sets, only when they differ in size from the init ones."""
     try:

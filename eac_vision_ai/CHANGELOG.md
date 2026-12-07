@@ -1,5 +1,12 @@
 # Novità
 
+## 0.2.5
+
+- **Fire TV: Sottotenda (EZVIZ "2560x1440") sempre dal vivo.** A volte il primo pezzo
+  di video non porta ancora la misura vera: ora il server aspetta i pezzi successivi
+  (o usa la misura gia nota) prima di mandare la correzione, invece di mandare
+  2560x1440 che la Fire TV Stick rifiuta.
+
 ## 0.2.4
 
 - **Griglie da 6 o più camere su TV e Fire TV.** Le app possono chiedere il profilo

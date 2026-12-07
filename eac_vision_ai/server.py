@@ -234,6 +234,7 @@ async def relay_live(request: web.Request) -> web.WebSocketResponse:
 
     async def pump(source, target, repair=False):
         held = None
+        waiting: list[bytes] = []
         async for msg in source:
             if msg.type == WSMsgType.TEXT:
                 await target.send_str(msg.data)
@@ -243,14 +244,28 @@ async def relay_live(request: web.Request) -> web.WebSocketResponse:
                     held = data  # HEVC init: wait for the first fragment to check its real size
                     continue
                 if held is not None:
+                    # the size is read from the VPS/SPS/PPS of the first key frame: if this piece does not
+                    # carry them, wait a few more pieces; otherwise use the size already known for the stream
+                    waiting.append(data)
+                    ready = hevcfix.has_parameter_sets(data)
+                    if not ready and len(waiting) < 4:
+                        continue
                     try:
-                        fix = hevcfix.needed_fix(held, data)
+                        if ready:
+                            fix = hevcfix.needed_fix(held, data)
+                            HEVC_FIXES[stream] = (time.monotonic() + 600, fix)
+                        else:
+                            cached = HEVC_FIXES.get(stream)
+                            fix = cached[1] if cached else None
                         if fix:
                             held = hevcfix.fix_init(held, fix)
                     except Exception:
                         pass
                     await target.send_bytes(held)
-                    held, repair = None, False
+                    for piece in waiting:
+                        await target.send_bytes(piece)
+                    held, waiting, repair = None, [], False
+                    continue
                 elif repair and held is None:
                     repair = False
                 await target.send_bytes(data)
