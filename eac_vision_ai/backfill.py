@@ -19,7 +19,8 @@ import cv2
 import numpy as np
 
 import core
-from ai import Detector, LABELS, MODEL, box_moved, iou, relevant_motion
+from ai import (Detector, LABELS, MODEL, SMALL_H, box_moved, hw_decode_args, iou, motion_mask,
+                relevant_motion, small_gray)
 
 WIDTH, HEIGHT, FPS = 640, 360, 2
 FRAME_BYTES = WIDTH * HEIGHT * 3
@@ -87,6 +88,16 @@ class CameraScan:
         first, last = track["first"], track["last"]
         if datetime.fromtimestamp(first / 1000).strftime("%Y-%m-%d") != self.day:
             return
+        verify = getattr(self.detector, "verify", None)
+        if verify and track["box"][3] < SMALL_H:
+            # Same second look as the live AI: small, distant objects are checked zoomed in.
+            seen = verify(track["frame"], {"label": label, "score": track["score"], "box": track["box"]})
+            if seen is None or not self.cfg.get(seen["label"], True):
+                return
+            if seen["label"] != label:
+                label, track["score"], track["box"] = seen["label"], seen["score"], seen["box"]
+            else:
+                track["score"] = max(track["score"], seen["score"])
         if overlaps_saved(self.saved, self.cid, label, first, last):
             return
         event_id = datetime.fromtimestamp(first / 1000).strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:8]
@@ -120,11 +131,11 @@ class CameraScan:
     def observe(self, frame: np.ndarray, at: int) -> None:
         self.frames += 1
         self.expire(at)
-        gray = cv2.resize(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), (160, 90))
+        gray = small_gray(frame)
         if self.background is None:
             self.background = gray.astype(np.float32)
             return
-        mask = cv2.absdiff(gray, cv2.convertScaleAbs(self.background)) > 25
+        mask = motion_mask(gray, self.background)
         cv2.accumulateWeighted(gray, self.background, .08)
         sensitivity = max(0, min(2, int(self.cfg.get("sensitivity", 1))))
         fraction = np.count_nonzero(mask) / mask.size
@@ -171,10 +182,10 @@ class CameraScan:
             self.finish_track(label)
 
 
-def scan_clip(path: Path, scan: CameraScan, latency_ms: int, fps: int = FPS) -> None:
+def scan_clip(path: Path, scan: CameraScan, latency_ms: int, fps: int = FPS, hw: bool = True) -> None:
     start = int(datetime.strptime(path.stem, "%Y-%m-%d_%H-%M-%S").timestamp() * 1000) - latency_ms
     args = [core.FFMPEG, "-hide_banner", "-loglevel", "error", "-nostdin", "-threads", "1",
-            "-i", str(path), "-map", "0:v:0", "-an", "-sn", "-vf",
+            *hw_decode_args(hw), "-i", str(path), "-map", "0:v:0", "-an", "-sn", "-vf",
             f"fps={fps},scale=640:360:force_original_aspect_ratio=decrease:flags=bilinear,"
             "pad=640:360:(ow-iw)/2:(oh-ih)/2", "-pix_fmt", "bgr24", "-threads:v", "1",
             "-f", "rawvideo", "pipe:1"]
@@ -257,7 +268,13 @@ def main() -> None:
         print(f"Camera {cam['name']}: {len(files)} completed clips to scan", flush=True)
         for index, path in enumerate(files, 1):
             try:
-                scan_clip(path, scan, int(vision.config.get("latency", 0) or 0) * 1000, args.fps)
+                try:
+                    scan_clip(path, scan, int(vision.config.get("latency", 0) or 0) * 1000, args.fps)
+                except RuntimeError:
+                    if not hw_decode_args():
+                        raise
+                    # GPU decode refused this clip: same clip again on CPU.
+                    scan_clip(path, scan, int(vision.config.get("latency", 0) or 0) * 1000, args.fps, hw=False)
             except (OSError, subprocess.SubprocessError, ValueError, RuntimeError, cv2.error) as exc:
                 print(f"Skipped unreadable clip {path.name}: {type(exc).__name__}", flush=True)
                 progress["decode_errors"] = int(progress.get("decode_errors", 0)) + 1

@@ -2,14 +2,14 @@
 
 Repository separato per installare **EAC Vision AI Home Assistant** dallo Store delle app di Home Assistant.
 
-> **Solo mini PC x86-64 (`amd64`) con Home Assistant OS o Supervised.** Questa edizione esegue il modello AI sulla CPU del mini PC. Per Raspberry Pi 4 usa [EAC Vision senza AI](https://github.com/gianni7779/eac-vision-home-assistant). Non installare entrambe le edizioni sullo stesso HA registrando le stesse telecamere: creerebbero due registrazioni e due flussi di analisi.
+> **Solo mini PC x86-64 (`amd64`) con Home Assistant OS o Supervised.** Questa edizione esegue il modello AI sul mini PC: la decodifica video usa la GPU Intel/AMD quando c'è, il modello gira sulla CPU. Per Raspberry Pi 4 usa [EAC Vision senza AI](https://github.com/gianni7779/eac-vision-home-assistant). Non installare entrambe le edizioni sullo stesso HA registrando le stesse telecamere: creerebbero due registrazioni e due flussi di analisi.
 
 ## Installazione
 
 1. In Home Assistant apri **Impostazioni → App → Store → ⋮ → Repository**.
 2. Aggiungi `https://github.com/gianni7779/eac-vision-home-assistant-ai`.
 3. Installa **EAC Vision AI Home Assistant** e avviala.
-   Se è già installata, aggiorna il repository dallo Store e poi l'app alla versione **0.1.38**.
+   Se è già installata, aggiorna il repository dallo Store e poi l'app alla versione **0.2.0**.
 4. Aggiungi prima le camere all'integrazione **ONVIF** di Home Assistant; EAC Vision le importerà automaticamente.
 5. Monta disco o NAS sotto `/media`, apri la dashboard e imposta la cartella dell'archivio.
 6. Dopo l'aggiornamento, imposta **Latenza camere** in Impostazioni → Rilevamento AI se l'orario
@@ -29,7 +29,7 @@ Repository separato per installare **EAC Vision AI Home Assistant** dallo Store 
 - Impostazioni con spazio occupato, memoria e CPU del servizio; codice client breve o personalizzato; nomi delle camere nascondibili nel live.
 - Collegamento dei client da casa con IP locale/porta 8767, o fuori casa tramite Tailscale. DuckDNS richiede un proxy HTTPS che inoltri `/eacnvr/` e i WebSocket.
 
-L'AI non modifica i video H24. Il decoder passa fotogrammi 640×360 a 3 fps al controllo del movimento, con un solo lavoratore ONNX Runtime. A riposo ogni camera viene analizzata ogni 1,5 secondi per impostazione predefinita; puoi scegliere 2,5 o 4 secondi per ridurre il carico CPU, accettando il rischio di perdere passaggi brevi. Se ONVIF offre un profilo secondario di almeno 640×360 e non oltre 1280×720, l'AI lo prova e usa quello; live e registrazione H24 rimangono sul profilo principale. Se il profilo secondario fallisce o la registrazione segnala un errore, l'AI torna automaticamente al principale. Il riquadro di ogni camera mostra il profilo usato, i fotogrammi ricevuti e le analisi effettuate. Se la memoria disponibile scende sotto 768 MB l'analisi si sospende temporaneamente. La velocità e il numero di camere sostenibili dipendono dal mini PC, dai codec, dal bitrate e dal NAS.
+L'AI non modifica i video H24. Il decoder (GPU VA-API se disponibile, altrimenti CPU) passa fotogrammi 640×360 a 3 fps al controllo del movimento, con un solo lavoratore ONNX Runtime. Se l'immagine è completamente ferma l'AI fa solo un controllo di sicurezza ogni 10 secondi; al primo cambiamento torna al ritmo normale. Gli oggetti piccoli o lontani vengono riguardati ingranditi (secondo sguardo) prima di creare un evento, e i veicoli parcheggiati non aprono eventi. A riposo ogni camera viene analizzata ogni 1,5 secondi per impostazione predefinita; puoi scegliere 2,5 o 4 secondi per ridurre il carico CPU, accettando il rischio di perdere passaggi brevi. Se ONVIF offre un profilo secondario di almeno 640×360 e non oltre 1280×720, l'AI lo prova e usa quello; live e registrazione H24 rimangono sul profilo principale. Se il profilo secondario fallisce o la registrazione segnala un errore, l'AI torna automaticamente al principale. Il riquadro di ogni camera mostra il profilo usato, i fotogrammi ricevuti e le analisi effettuate. Se la memoria disponibile scende sotto 768 MB l'analisi si sospende temporaneamente. La velocità e il numero di camere sostenibili dipendono dal mini PC, dai codec, dal bitrate e dal NAS.
 
 La pipeline AI viene provata automaticamente su un [video campione di OpenCV con persone](https://github.com/opencv/opencv/blob/master/samples/data/vtest.avi): il test attraversa rilevamento del movimento, modello ONNX e creazione dell'evento `persona`. Nelle Impostazioni AI, per ogni camera, i contatori mostrano fotogrammi, analisi e persone nel fotogramma. Questo test non sostituisce la prova sul flusso della tua telecamera.
 

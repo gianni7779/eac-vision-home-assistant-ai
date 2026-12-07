@@ -721,5 +721,91 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
             core.HA_REST, core.HA_WS = old_rest, old_ws
 
 
+    def _fresh_ai(self):
+        self.vision.ai = ai.VisionAI(self.vision)
+        detector = self.vision.ai
+        detector.runtime[self.cid] = {"counts": dict.fromkeys(ai.LABELS, 0), "tracks": {}}
+        return detector
+
+    async def test_still_scene_waits_for_safety_check_only(self):
+        self.assertFalse(ai.should_queue_frame(False, 1000, 2500, still=True))
+        self.assertTrue(ai.should_queue_frame(False, 1000, 1000 + ai.STILL_INTERVAL_MS, still=True))
+        self.assertTrue(ai.should_queue_frame(True, 1000, 1333, still=True))
+
+    async def test_second_look_rejects_small_false_person(self):
+        detector = self._fresh_ai()
+        detector.detector = type("Model", (), {"verify": lambda self, frame, det: None})()
+        frame = np.zeros((360, 640, 3), dtype=np.uint8)
+        mask = np.ones((90, 160), dtype=bool)
+        at = int(time.time() * 1000)
+        for index, x in enumerate((.20, .23, .26)):
+            detector.follow(self.cid, frame, mask, at + index * 400,
+                            [{"label": "persona", "score": .80, "box": [x, .4, .04, .12]}])
+        self.assertEqual(detector.events(), [])
+
+    async def test_second_look_turns_small_person_into_animal(self):
+        detector = self._fresh_ai()
+        cat = {"label": "animale", "score": .7, "box": [.21, .4, .05, .1]}
+        detector.detector = type("Model", (), {"verify": lambda self, frame, det: cat})()
+        frame = np.zeros((360, 640, 3), dtype=np.uint8)
+        mask = np.ones((90, 160), dtype=bool)
+        at = int(time.time() * 1000)
+        for index, x in enumerate((.20, .23)):
+            detector.follow(self.cid, frame, mask, at + index * 400,
+                            [{"label": "persona", "score": .80, "box": [x, .4, .04, .12]}])
+        self.assertEqual([event["label"] for event in detector.events()], ["animale"])
+
+    async def test_pick_verified_prefers_close_up_animal(self):
+        det = {"label": "persona", "score": .7, "box": [.5, .5, .05, .1]}
+        near = [{"label": "persona", "score": .65, "box": [.5, .5, .05, .1]},
+                {"label": "animale", "score": .45, "box": [.5, .51, .05, .09]}]
+        self.assertEqual(ai.pick_verified(det, near)["label"], "animale")
+        self.assertIsNone(ai.pick_verified(det, [{"label": "persona", "score": .5, "box": det["box"]}]))
+
+    async def test_parked_vehicle_does_not_open_event(self):
+        detector = self._fresh_ai()
+        frame = np.zeros((360, 640, 3), dtype=np.uint8)
+        mask = np.ones((90, 160), dtype=bool)
+        at = int(time.time() * 1000)
+        car = [{"label": "veicolo", "score": .9, "box": [.5, .4, .3, .5]}]
+        memory = detector.runtime[self.cid].setdefault("static", {})
+        for step in range(6):
+            ai.remember(memory, "veicolo", car, at - 30000 + step * 5000)
+        detector.follow(self.cid, frame, mask, at, car)
+        detector.follow(self.cid, frame, mask, at + 400, car)
+        self.assertEqual(detector.events(), [])
+
+    async def test_active_event_absorbs_other_label_on_same_object(self):
+        detector = self._fresh_ai()
+        frame = np.zeros((360, 640, 3), dtype=np.uint8)
+        mask = np.ones((90, 160), dtype=bool)
+        at = int(time.time() * 1000)
+        dog = {"label": "animale", "score": .8, "box": [.3, .4, .3, .5]}
+        detector.follow(self.cid, frame, mask, at, [dog])
+        detector.follow(self.cid, frame, mask, at + 400, [{**dog, "box": [.33, .4, .3, .5]}])
+        lookalike = {"label": "persona", "score": .7, "box": [.34, .4, .3, .5]}
+        for step in (800, 1200, 1600):
+            detector.follow(self.cid, frame, mask, at + step, [lookalike])
+        self.assertEqual([event["label"] for event in detector.events()], ["animale"])
+
+    async def test_recent_events_cached_until_journal_changes(self):
+        detector = self._fresh_ai()
+        calls = []
+        original = Path.read_text
+        def counting(path, *args, **kwargs):
+            calls.append(path)
+            return original(path, *args, **kwargs)
+        frame = np.zeros((360, 640, 3), dtype=np.uint8)
+        mask = np.ones((90, 160), dtype=bool)
+        at = int(time.time() * 1000)
+        person = [{"label": "persona", "score": .88, "box": [.2, .1, .3, .7]}]
+        detector.follow(self.cid, frame, mask, at, person)
+        detector.follow(self.cid, frame, mask, at + 400, person)
+        detector.events()
+        with patch.object(Path, "read_text", counting):
+            detector.events()
+            detector.events()
+        self.assertEqual(calls, [])
+
 if __name__ == "__main__":
     unittest.main()

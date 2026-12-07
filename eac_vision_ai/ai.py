@@ -1,4 +1,9 @@
-"""Motion-gated YOLOX Tiny detection for the amd64 Home Assistant app."""
+"""Motion-gated YOLOX Tiny detection for the amd64 Home Assistant app.
+
+Light by design: hardware video decode when the mini PC offers VA-API, no
+inference on a perfectly still scene beyond a periodic safety check, and a
+zoomed "second look" only for small, distant objects before an event opens.
+"""
 from __future__ import annotations
 
 import asyncio
@@ -21,6 +26,10 @@ import core
 
 MODEL = Path(os.environ.get("EAC_AI_MODEL", "/opt/eac/ai/yolox_tiny.onnx"))
 AI_INPUT_FPS = 3
+VAAPI_DEVICE = os.environ.get("EAC_VAAPI_DEVICE", "/dev/dri/renderD128")
+SMALL_H = .45          # boxes shorter than this get a zoomed second look
+STILL_FRACTION = .0002  # below this the scene is considered perfectly still
+STILL_INTERVAL_MS = 10000
 EVENT_ID = re.compile(r"^\d{8}-\d{6}-[a-f0-9]{8}$")
 LABELS = ("persona", "veicolo", "animale")
 CLASSES = {0: "persona", 1: "veicolo", 2: "veicolo", 3: "veicolo", 5: "veicolo", 7: "veicolo",
@@ -43,9 +52,17 @@ async def collect_ffmpeg_errors(stream: asyncio.StreamReader, chunks: list[str])
             del chunks[:-8]
 
 
-def ai_ffmpeg_args(url: str) -> list[str]:
+def hw_decode_args(enabled: bool = True) -> list[str]:
+    """Decode on the mini PC GPU (Intel/AMD VA-API) when the device is mapped."""
+    if enabled and os.path.exists(VAAPI_DEVICE):
+        return ["-hwaccel", "vaapi", "-hwaccel_device", VAAPI_DEVICE]
+    return []
+
+
+def ai_ffmpeg_args(url: str, hw: bool = True) -> list[str]:
     return [core.FFMPEG, "-hide_banner", "-loglevel", "error", "-nostdin",
-            "-threads", "1", "-rtsp_transport", "tcp", "-i", url,
+            "-threads", "1", *hw_decode_args(hw), "-rtsp_transport", "tcp",
+            "-use_wallclock_as_timestamps", "1", "-i", url,
             "-map", "0:v:0", "-an", "-sn", "-vf",
             f"fps={AI_INPUT_FPS},scale=640:360:force_original_aspect_ratio=decrease:flags=bilinear,pad=640:360:(ow-iw)/2:(oh-ih)/2",
             "-pix_fmt", "bgr24", "-threads:v", "1", "-f", "rawvideo", "pipe:1"]
@@ -107,9 +124,24 @@ def box_moved(first: list[float], current: list[float], distance: float = .03) -
             or abs(first[1] + first[3] / 2 - current[1] - current[3] / 2) >= distance)
 
 
-def should_queue_frame(motion: bool, last_queued: int, now: int, idle_interval_ms: int = 1500) -> bool:
-    # A quiet full-frame motion gate must not make a distant person invisible.
-    return now - last_queued >= (333 if motion else idle_interval_ms)
+def should_queue_frame(motion: bool, last_queued: int, now: int, idle_interval_ms: int = 1500,
+                       still: bool = False) -> bool:
+    # A quiet full-frame motion gate must not make a distant person invisible:
+    # any small change keeps the regular idle check. Only a perfectly still
+    # image (nothing changed at all) waits for the slower safety check.
+    if motion:
+        return now - last_queued >= 333
+    return now - last_queued >= (max(idle_interval_ms, STILL_INTERVAL_MS) if still else idle_interval_ms)
+
+
+def motion_mask(gray: np.ndarray, background: np.ndarray) -> np.ndarray:
+    """160x90 change mask; a light blur removes sensor noise, not small people."""
+    return cv2.absdiff(gray, cv2.convertScaleAbs(background)) > 25
+
+
+def small_gray(frame: np.ndarray) -> np.ndarray:
+    return cv2.GaussianBlur(cv2.resize(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), (160, 90),
+                                       interpolation=cv2.INTER_AREA), (3, 3), 0)
 
 
 class Detector:
@@ -118,6 +150,8 @@ class Detector:
         opts = ort.SessionOptions()
         opts.intra_op_num_threads = threads
         opts.inter_op_num_threads = 1
+        opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+        opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
         self.session = ort.InferenceSession(str(path), sess_options=opts, providers=["CPUExecutionProvider"])
         self.input_name = self.session.get_inputs()[0].name
         self.size = int(self.session.get_inputs()[0].shape[-1])
@@ -125,16 +159,27 @@ class Detector:
         cells = [(x, y, stride) for stride in (8, 16, 32)
                  for y in range(self.size // stride) for x in range(self.size // stride)]
         self.grid = np.asarray(cells, dtype=np.float32)
+        self.cls = np.asarray(list(CLASSES), dtype=np.int32)
+        self.canvas = np.empty((self.size, self.size, 3), dtype=np.uint8)
+        self.tensor = np.empty((1, 3, self.size, self.size), dtype=np.float32)
 
     def infer(self, frame: np.ndarray) -> list[dict]:
-        height, width = frame.shape[:2]
+        return self.analyze(frame, 0, 0, frame.shape[1], frame.shape[0], .0015)
+
+    def analyze(self, frame: np.ndarray, sx: int, sy: int, sw: int, sh: int,
+                min_area: float) -> list[dict]:
+        """Run the model on one region; boxes come back in full-frame coordinates."""
+        full_h, full_w = frame.shape[:2]
+        region = frame[sy:sy + sh, sx:sx + sw]
+        height, width = region.shape[:2]
         ratio = min(self.size / width, self.size / height)
-        w, h = int(width * ratio), int(height * ratio)
-        canvas = np.full((self.size, self.size, 3), 114, dtype=np.uint8)
-        canvas[:h, :w] = cv2.resize(frame, (w, h), interpolation=cv2.INTER_LINEAR)
-        tensor = np.ascontiguousarray(canvas.transpose(2, 0, 1)[None].astype(np.float32))
-        output = self.session.run(None, {self.input_name: tensor})[0].reshape(-1, 85)
-        cls = np.asarray(list(CLASSES), dtype=np.int32)
+        w, h = min(self.size, int(width * ratio)), min(self.size, int(height * ratio))
+        canvas = self.canvas
+        canvas.fill(114)
+        canvas[:h, :w] = cv2.resize(region, (w, h), interpolation=cv2.INTER_LINEAR)
+        np.copyto(self.tensor[0], canvas.transpose(2, 0, 1), casting="unsafe")
+        output = self.session.run(None, {self.input_name: self.tensor})[0].reshape(-1, 85)
+        cls = self.cls
         scores = output[:, 4:5] * output[:, 5 + cls]
         best = np.argmax(scores, axis=1)
         confidence = scores[np.arange(len(output)), best]
@@ -147,15 +192,62 @@ class Detector:
             bw, bh = np.exp(np.clip(row[2:4], -10, 10)) * stride / ratio
             x, y = max(0.0, cx - bw / 2), max(0.0, cy - bh / 2)
             bw, bh = min(width - x, bw), min(height - y, bh)
-            if bw * bh < width * height * .0015:
+            if bw * bh < full_w * full_h * min_area:
                 continue
+            x, y = x + sx, y + sy
             detections.append({"label": CLASSES[int(cls[best[i]])], "score": float(confidence[i]),
-                               "box": [float(x / width), float(y / height), float(bw / width), float(bh / height)]})
+                               "box": [float(x / full_w), float(y / full_h), float(bw / full_w), float(bh / full_h)]})
         keep = []
         for det in sorted(detections, key=lambda item: item["score"], reverse=True):
             if not any(old["label"] == det["label"] and iou(old["box"], det["box"]) > .45 for old in keep):
                 keep.append(det)
         return keep
+
+    def crop(self, frame: np.ndarray, box: list[float]) -> list[dict]:
+        """Second look: about 2.5x the box (at least 160 px) enlarged to the model input."""
+        height, width = frame.shape[:2]
+        cx, cy = (box[0] + box[2] / 2) * width, (box[1] + box[3] / 2) * height
+        side = max(160.0, max(box[2] * width, box[3] * height) * 2.5)
+        sw, sh = int(min(width, side)), int(min(height, side))
+        sx = int(max(0, min(width - sw, cx - sw / 2)))
+        sy = int(max(0, min(height - sh, cy - sh / 2)))
+        return self.analyze(frame, sx, sy, sw, sh, 0.0)
+
+    def verify(self, frame: np.ndarray, det: dict) -> dict | None:
+        """What a small object really is from close up, or None if nothing convincing."""
+        return pick_verified(det, self.crop(frame, det["box"]))
+
+
+def pick_verified(det: dict, near: list[dict]) -> dict | None:
+    near = sorted((d for d in near if iou(d["box"], det["box"]) > .25), key=lambda d: d["score"], reverse=True)
+    if not near:
+        return None
+    best = near[0]
+    # A close-up animal wins over an uncertain "person" (the cat at night).
+    animal = next((d for d in near if d["label"] == "animale"), None)
+    if animal and best["label"] == "persona" and animal["score"] >= best["score"] * .6:
+        best = animal
+    return best if best["score"] >= (.6 if best["label"] == "persona" else .4) else None
+
+
+def remember(memory: dict, label: str, detections: list[dict], at: int) -> None:
+    """Objects seen in the same place are the same object: when, how long, how often."""
+    seen = memory.setdefault(label, [])
+    for det in detections:
+        item = next((s for s in seen if iou(s["box"], det["box"]) > .7), None)
+        if item is None:
+            seen.append({"box": det["box"], "first": at, "last": at, "count": 1})
+        else:
+            item["last"] = at
+            item["count"] += 1
+    # Forget after 10 minutes, or 6 hours for objects that were still for long (parked car).
+    seen[:] = [s for s in seen if at - s["last"] <= (6 * 3600000 if s["last"] - s["first"] > 20000 else 600000)][-30:]
+
+
+def parked(memory: dict, label: str, box: list[float]) -> bool:
+    """A vehicle still in the same place for 20 s never opens an event (people always can)."""
+    return label == "veicolo" and any(s["count"] >= 5 and s["last"] - s["first"] > 20000
+                                      and iou(s["box"], box) > .6 for s in memory.get(label, []))
 
 
 class VisionAI:
@@ -187,6 +279,10 @@ class VisionAI:
         self.inferences = 0
         self.avg_ms = 0.0
         self.last_notify: dict[tuple[str, str, str], float] = {}
+        self.recent_sig: tuple = ()
+        self.stats_changed = 0.0
+        self.second_looks = 0
+        self.hw_ok: dict[str, bool] = {}
         self._load_recent()
 
     def cam_config(self, cid: str) -> dict:
@@ -326,8 +422,10 @@ class VisionAI:
             proc = None
             stderr_task = None
             error_chunks: list[str] = []
+            hw = self.hw_ok.get(cid, True)
+            got_frame = False
             try:
-                proc = await asyncio.create_subprocess_exec(*ai_ffmpeg_args(core.GO_RTSP + "/" + stream_name + "?video"), stdout=asyncio.subprocess.PIPE,
+                proc = await asyncio.create_subprocess_exec(*ai_ffmpeg_args(core.GO_RTSP + "/" + stream_name + "?video", hw), stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE, stdin=asyncio.subprocess.DEVNULL)
                 stderr_task = asyncio.create_task(collect_ffmpeg_errors(proc.stderr, error_chunks))
                 background = None
@@ -337,15 +435,18 @@ class VisionAI:
                     now = int(time.time() * 1000)
                     runtime["frames"] += 1
                     runtime["last_frame"] = now
+                    if not got_frame:
+                        got_frame = True
+                        runtime["decode"] = "GPU (VA-API)" if hw and hw_decode_args() else "CPU"
                     if not runtime["watching"]:
                         runtime["watching"] = True
                         runtime["error"] = ""
                         self.changed()
-                    gray = cv2.resize(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), (160, 90))
+                    gray = small_gray(frame)
                     if background is None:
                         background = gray.astype(np.float32)
                         continue
-                    mask = cv2.absdiff(gray, cv2.convertScaleAbs(background)) > 25
+                    mask = motion_mask(gray, background)
                     cv2.accumulateWeighted(gray, background, .08)
                     sensitivity = int(self.cam_config(cid)["sensitivity"])
                     area = (.008, .003, .001)[sensitivity]
@@ -357,7 +458,8 @@ class VisionAI:
                         runtime["motion"] = motion
                         self.changed()
                     if should_queue_frame(motion, runtime["last_queued"], now,
-                                          int(self.cam_config(cid)["idle_interval_ms"])):
+                                          int(self.cam_config(cid)["idle_interval_ms"]),
+                                          still=fraction < STILL_FRACTION and not runtime["tracks"]):
                         self.pending[cid] = (frame.copy(), mask, now, not motion)
                         runtime["last_queued"] = now
             except asyncio.CancelledError:
@@ -373,6 +475,10 @@ class VisionAI:
                 runtime["watching"] = False
                 runtime["motion"] = False
                 self.changed()
+                if hw and not got_frame and hw_decode_args():
+                    # The GPU could not decode this camera: retry at once on CPU.
+                    self.hw_ok[cid] = False
+                    continue
                 if stream_name != cid:
                     self.low_streams.pop(cid, None)
                     self.low_retry_at[cid] = time.monotonic() + 3600
@@ -414,6 +520,10 @@ class VisionAI:
                     self.status_text = "Errore evento AI: " + type(exc).__name__
                     print("EAC Vision AI: evento: " + repr(exc)[:240], flush=True)
                     self.changed()
+                if time.monotonic() - self.stats_changed > 2:
+                    # Counters (analyses, ms) reach the dashboard every 2 s at most.
+                    self.stats_changed = time.monotonic()
+                    self.changed()
             try:
                 self.expire()
             except Exception as exc:
@@ -421,27 +531,59 @@ class VisionAI:
                 print("EAC Vision AI: archivio eventi: " + repr(exc)[:240], flush=True)
                 self.changed()
 
+    def second_look(self, frame: np.ndarray, det: dict) -> dict | None:
+        """Zoomed check of a small object; without a model the detection stands."""
+        if self.detector is None or frame is None or frame.size == 0:
+            return det
+        self.second_looks += 1
+        try:
+            return self.detector.verify(frame, det)
+        except Exception:
+            return det
+
     def follow(self, cid: str, frame: np.ndarray, mask: np.ndarray, at: int,
                detections: list[dict], idle: bool = False):
         runtime = self.runtime[cid]
+        tracks = runtime["tracks"]
+        memory = runtime.setdefault("static", {})
         cfg = self.cam_config(cid)
         shift = (-.1, 0, .1)[int(cfg["sensitivity"])]
+        changed = False
+        # A detection over an event already running of another kind (the cat that
+        # sometimes "looks like" a person) belongs to that event.
+        used: set[int] = set()
+        absorbed = dict.fromkeys(LABELS, 0)
+        for other_label, other in list(tracks.items()):
+            if not other["event"] or not other.get("last_box"):
+                continue
+            for index, det in enumerate(detections):
+                if index not in used and det["label"] != other_label and iou(det["box"], other["last_box"]) > .3:
+                    used.add(index)
+                    other["last"] = at
+                    absorbed[other_label] += 1
         for label in LABELS:
             minimum = (.46 if label == "animale" else .50) - shift
-            matches = [d for d in detections if d["label"] == label and cfg[label] and d["score"] >= minimum
-                       and relevant_motion(label, d, mask)]
-            count = len(matches)
+            matches = [d for index, d in enumerate(detections) if index not in used and d["label"] == label
+                       and cfg[label] and d["score"] >= minimum and relevant_motion(label, d, mask)]
+            count = len(matches) + absorbed[label]
             if runtime["counts"][label] != count:
                 runtime["counts"][label] = count
-                self.changed()
+                changed = True
             if not matches:
                 continue
+            remember(memory, label, matches, at)
+            track = tracks.get(label)
+            if track and track["event"] is None and at < track.get("reject_until", 0):
+                continue  # just rejected by the second look: not looked at again right away
+            if not track or track["event"] is None:
+                matches = [d for d in matches if not parked(memory, label, d["box"])]
+                if not matches:
+                    continue
             best = max(matches, key=lambda d: d["score"])
-            track = runtime["tracks"].get(label)
             if not track:
                 track = {"hits": 0, "first": at, "last": at, "event": None,
                          "origin_box": best["box"], "moved": False, "motion_seen": False}
-                runtime["tracks"][label] = track
+                tracks[label] = track
             if track["event"] is None:
                 # The full-frame motion gate already admitted this image. Requiring
                 # movement inside the detected box again loses slow or paused people.
@@ -452,14 +594,40 @@ class VisionAI:
                 track["moved"] = track["moved"] or box_moved(track["origin_box"], best["box"])
                 track["motion_seen"] = track["motion_seen"] or not idle
             track["last"] = at
+            track["last_box"] = best["box"]
             if (track["event"] is None and track["hits"] >= 2
                     and (track["motion_seen"] or track["moved"])
                     and (label != "persona" or best["score"] >= .60 or track["moved"])):
+                if best["box"][3] < SMALL_H:
+                    seen = self.second_look(frame, best)
+                    if seen is None or not cfg.get(seen["label"], False):
+                        # From close up it is nothing convincing: no event.
+                        track.update(hits=0, reject_until=at + 6000)
+                        continue
+                    if seen["label"] != label:
+                        # It was something else (a cat, not a person): the event is of that kind.
+                        track.update(hits=0, reject_until=at + 6000)
+                        other = tracks.get(seen["label"])
+                        if not other:
+                            other = {"hits": 2, "first": track["first"], "last": at, "event": None,
+                                     "origin_box": seen["box"], "moved": True, "motion_seen": True}
+                            tracks[seen["label"]] = other
+                        other["last"] = at
+                        other["last_box"] = seen["box"]
+                        if other["event"] is None:
+                            other["event"] = self.publish(cid, seen["label"], seen, frame, track["first"])
+                        runtime["counts"][label] = max(0, runtime["counts"][label] - 1)
+                        changed = True
+                        continue
+                    if seen["score"] > best["score"]:
+                        best = {**best, "score": seen["score"]}
                 track["event"] = self.publish(cid, label, best, frame, track["first"])
             elif track["event"] is not None and best["score"] > track["event"]["score"]:
                 track["event"]["score"] = round(best["score"], 2)
                 track["event"]["box"] = [round(v, 4) for v in best["box"]]
-        self.changed()
+                changed = True
+        if changed:
+            self.changed()
 
     def publish(self, cid: str, label: str, det: dict, frame: np.ndarray, at: int) -> dict:
         event_id = datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:8]
@@ -572,15 +740,27 @@ class VisionAI:
                         print("EAC Vision AI: chiusura evento: " + type(exc).__name__, flush=True)
                     runtime["tracks"].pop(label)
                     self.changed()
-                elif not track["event"] and now - track["first"] > 3000:
+                elif not track["event"] and now - track["first"] > 3000 and now > track.get("reject_until", 0):
                     runtime["tracks"].pop(label)
             if now - runtime["last_infer"] > 4000 and any(runtime["counts"].values()):
                 runtime["counts"] = dict.fromkeys(LABELS, 0)
                 self.changed()
 
     def _load_recent(self):
+        paths = sorted(self.event_root.glob("*/eventi.jsonl"), reverse=True)[:7]
+        signature = []
+        for path in paths:
+            try:
+                stat = path.stat()
+                signature.append((path.name, path.parent.name, stat.st_mtime_ns, stat.st_size))
+            except OSError:
+                continue
+        signature = tuple(signature)
+        if signature == self.recent_sig and self.recent_sig:
+            return  # nothing new in the journal: no need to read it again
+        self.recent_sig = signature
         found = {}
-        for path in sorted(self.event_root.glob("*/eventi.jsonl"), reverse=True)[:7]:
+        for path in paths:
             try:
                 for line in path.read_text(encoding="utf-8").splitlines():
                     try:
@@ -657,6 +837,7 @@ class VisionAI:
                          "labels": {label: cfg[label] for label in LABELS}, "watching": runtime.get("watching", False),
                          "error": runtime.get("error", ""), "motion": runtime.get("motion", False),
                          "source": "Profilo ONVIF leggero" if cid in self.low_streams else "Profilo principale",
+                         "decode": runtime.get("decode", ""),
                          "frames": runtime.get("frames", 0), "inferences": runtime.get("inferences", 0),
                          "last_frame": runtime.get("last_frame", 0), "last_infer": runtime.get("last_infer", 0),
                          "limited": cfg["detect"] and cid not in admitted,
@@ -666,7 +847,7 @@ class VisionAI:
                          "last": next((e for e in self.recent if e["cam"] == cid), None)}
         return {"rev": self.rev, "enabled": self.config["enabled"], "available": self.detector is not None,
                 "status": self.status_text, "device": self.detector.device if self.detector else "",
-                "ms": round(self.avg_ms, 1), "inferences": self.inferences,
+                "ms": round(self.avg_ms, 1), "inferences": self.inferences, "second_looks": self.second_looks,
                 "max_cameras": self.config["max_cameras"], "latency": int(self.vision.config.get("latency", 0) or 0),
                 "cams": cams}
 

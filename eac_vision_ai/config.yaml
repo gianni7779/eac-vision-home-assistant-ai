@@ -1,6 +1,6 @@
 name: EAC Vision AI Home Assistant
 slug: eac_vision_ai
-version: "0.1.38"
+version: "0.2.0"
 description: Registrazione ONVIF e rilevamento AI di persone, veicoli e animali per mini PC
 arch:
   - amd64
@@ -13,6 +13,7 @@ panel_icon: mdi:cctv
 panel_title: EAC Vision AI
 watchdog: "http://[HOST]:[PORT:8099]/"
 homeassistant_api: true
+video: true
 map:
   - type: homeassistant_config
     read_only: true

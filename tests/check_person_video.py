@@ -18,7 +18,8 @@ ROOT = Path(__file__).resolve().parents[1]
 APP_DIR = Path(os.environ.get("EAC_AI_APP_DIR", ROOT / "eac_vision_ai"))
 sys.path.insert(0, str(APP_DIR))
 import core  # noqa: E402
-from ai import Detector, LABELS, VisionAI  # noqa: E402
+from ai import (Detector, LABELS, STILL_FRACTION, VisionAI, motion_mask,  # noqa: E402
+                should_queue_frame, small_gray)
 
 
 def main() -> int:
@@ -40,7 +41,7 @@ def main() -> int:
                            "error": "", "watching": True, "last_infer": 0, "motion_until": 0,
                            "last_queued": 0, "frames": 0, "inferences": 0, "last_frame": 0}
         background = None
-        frames = gated = people = 0
+        frames = gated = people = inferences = 0
         for index in range(args.seconds * 5):
             cap.set(cv2.CAP_PROP_POS_MSEC, index * 200)
             ok, source = cap.read()
@@ -54,23 +55,28 @@ def main() -> int:
             frame[top:top + scaled.shape[0], left:left + scaled.shape[1]] = scaled
             frames += 1
             now = index * 200
-            gray = cv2.resize(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), (160, 90))
+            gray = small_gray(frame)
             if background is None:
                 background = gray.astype(np.float32)
                 continue
-            mask = cv2.absdiff(gray, cv2.convertScaleAbs(background)) > 25
+            mask = motion_mask(gray, background)
             cv2.accumulateWeighted(gray, background, .08)
             fraction = np.count_nonzero(mask) / mask.size
             if .003 < fraction < .85:
                 ai.runtime[cid]["motion_until"] = now + 3000
-            if now >= ai.runtime[cid]["motion_until"]:
+            motion = now < ai.runtime[cid]["motion_until"]
+            gated += motion
+            still = fraction < STILL_FRACTION and not ai.runtime[cid]["tracks"]
+            if not should_queue_frame(motion, ai.runtime[cid]["last_queued"], now, 1500, still=still):
                 continue
-            gated += 1
+            ai.runtime[cid]["last_queued"] = now
+            inferences += 1
             detections = ai.detector.infer(frame)
             if any(item["label"] == "persona" for item in detections):
                 people += 1
-            ai.follow(cid, frame, mask, now, detections)
-        print(f"frames={frames} motion_frames={gated} person_frames={people} "
+            ai.follow(cid, frame, mask, now, detections, idle=not motion)
+        print(f"frames={frames} motion_frames={gated} inferences={inferences} person_frames={people} "
+              f"second_looks={ai.second_looks} "
               f"person_events={sum(event['label'] == 'persona' for event in ai.recent)}")
         result = 0 if any(event["label"] == "persona" for event in ai.recent) else 1
     cap.release()

@@ -20,7 +20,7 @@ function toast(message) {
 }
 async function request(path, options = {}) {
   const response = await fetch(apiUrl(path), {cache:'no-store', ...options});
-  if (!response.ok) throw new Error((await response.text()).slice(0, 250) || `HTTP ${response.status}`);
+  if (!response.ok) { const body=(await response.text()).trim(); throw new Error(/^\s*</.test(body) ? `HTTP ${response.status}` : (body.slice(0, 250) || `HTTP ${response.status}`)); }
   return response.json();
 }
 function showControls() {
@@ -593,14 +593,14 @@ async function loadAISettings(){
     $('ai-enabled').checked=aiState.enabled;
     $('ai-max-cameras').value=String(aiState.max_cameras);
     $('ai-latency').value=String(aiState.latency||0);
-    $('ai-status').textContent=`${aiState.status} · ${aiState.inferences} analisi · ${aiState.ms} ms in media`;
+    $('ai-status').textContent=`${aiState.status} · ${aiState.inferences} analisi · ${aiState.ms} ms in media${aiState.second_looks?` · ${aiState.second_looks} secondi sguardi`:''}`;
     const list=$('ai-camera-list');list.replaceChildren();
     for(const [id,cam] of Object.entries(aiState.cams)){
       const box=document.createElement('div');box.className='ai-camera';
       const heading=document.createElement('strong');heading.textContent=cam.name;box.append(heading);
       const small=document.createElement('small');
       let aiStatus=!cam.detect?'Rilevamento disattivato':cam.limited?'Fuori dal limite delle camere AI: aumenta «Telecamere analizzate insieme»':cam.error||(!cam.watching?'In attesa del video':cam.frame_age_s>5?'Video fermo da '+Math.round(cam.frame_age_s)+' s':cam.motion?'Movimento rilevato: analisi in corso':'Controllo periodico in corso');
-      if(cam.watching)aiStatus+=` · ${cam.frames} fotogrammi · ${cam.inferences} analisi · ${cam.persona} persone nel fotogramma · ${cam.source||'Profilo principale'}`;
+      if(cam.watching)aiStatus+=` · ${cam.frames} fotogrammi · ${cam.inferences} analisi · ${cam.persona} persone nel fotogramma · ${cam.source||'Profilo principale'}${cam.decode?` · decodifica ${cam.decode}`:''}`;
       small.textContent=aiStatus;box.append(small);
       const options=document.createElement('div');options.className='ai-camera-options';
       for(const [field,label] of [['detect','Rileva'],['persona','Persone'],['veicolo','Veicoli'],['animale','Animali']]){

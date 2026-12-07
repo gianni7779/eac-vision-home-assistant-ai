@@ -1,5 +1,40 @@
 # Novità
 
+## 0.2.0
+
+AI più leggera, stesso rilevamento.
+
+- **Decodifica sulla GPU del mini PC.** Se il mini PC ha una grafica Intel o AMD
+  (VA-API), il video per l'AI si decodifica sulla GPU invece che sulla CPU. Se la
+  GPU non riesce, la telecamera passa subito alla CPU da sola. Il riquadro di ogni
+  camera mostra quale decodifica sta usando.
+- **Niente analisi inutili a scena ferma.** Quando nell'immagine non cambia
+  niente, l'AI fa solo un controllo di sicurezza ogni 10 secondi. Basta un piccolo
+  cambiamento, anche una persona lontana, per tornare al controllo normale
+  (1,5 / 2,5 / 4 s) e all'analisi rapida durante il movimento. Nelle prove su una
+  scena ferma le analisi in 10 minuti sono scese da 359 a 58.
+- **Secondo sguardo, come sul registratore PC.** Prima di aprire un evento su un
+  oggetto piccolo o lontano, l'AI lo riguarda ingrandito. Se da vicino non è
+  niente di convincente, l'evento non parte. Se era un'altra cosa (un gatto, non
+  una persona), l'evento è del tipo giusto.
+- **Un solo evento per oggetto.** Un rilevamento di un altro tipo sopra un evento
+  già in corso (il cane che per un attimo sembra una persona) conta come
+  quell'evento.
+- **Auto parcheggiate ignorate.** Un veicolo fermo nello stesso punto da più di
+  20 secondi non apre eventi, anche se gli passa qualcosa vicino. Le persone
+  invece fanno sempre scattare l'evento.
+- Il controllo del movimento leviga il rumore del sensore (notte, compressione),
+  quindi a riposo scatta meno spesso senza motivo.
+- Il pannello si aggiorna solo quando qualcosa cambia davvero, al massimo ogni
+  2 secondi per i contatori. Gli eventi si rileggono dal disco solo quando ce ne
+  sono di nuovi.
+- Anche il recupero degli eventi dalle registrazioni usa la GPU e il secondo
+  sguardo.
+- Pannello con lo stile EAC: stessi colori, caratteri (Sora e Inter, inclusi
+  nell'app) e pulsanti del sito eactechnologies.it.
+- Se il servizio non risponde, l'avviso mostra un messaggio breve invece del
+  codice della pagina di errore.
+
 ## 0.1.38
 
 - Il decoder AI invia 3 invece di 5 fotogrammi al secondo per telecamera.

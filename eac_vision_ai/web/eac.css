@@ -1,0 +1,24 @@
+/* Stile EAC: stessi colori e caratteri del sito eactechnologies.it. Caricato per ultimo, cambia solo l'aspetto. */
+@font-face{font-family:'Inter';font-style:normal;font-weight:100 900;font-display:swap;src:url(fonts/inter-latin-ext.woff2) format('woff2');unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+1E00-1E9F,U+20A0-20AB,U+20AD-20C0,U+2C60-2C7F,U+A720-A7FF}
+@font-face{font-family:'Inter';font-style:normal;font-weight:100 900;font-display:swap;src:url(fonts/inter-latin.woff2) format('woff2');unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+@font-face{font-family:'Sora';font-style:normal;font-weight:100 800;font-display:swap;src:url(fonts/sora-latin-ext.woff2) format('woff2');unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+1E00-1E9F,U+20A0-20AB,U+20AD-20C0,U+2C60-2C7F,U+A720-A7FF}
+@font-face{font-family:'Sora';font-style:normal;font-weight:100 800;font-display:swap;src:url(fonts/sora-latin.woff2) format('woff2');unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+:root{--bg:#050b14;--panel:#0b1828;--panel2:#10223a;--line:#1c3350;--text:#f5f9fd;--muted:#8fa9c0;--blue:#1aa6d7;--cyan:#2dd4ff;--green:#49e6a1;
+  --surface:#0b1828;--surface-light:#10223a;--border:#1c3350;
+  --eac-grad:linear-gradient(95deg,#a6f2ff,#2dd4ff 38%,#248bff 95%);--eac-btn:linear-gradient(135deg,#6ee6ff,#2dd4ff 45%,#1aa6d7);
+  font-family:'Inter',"Segoe UI",Arial,sans-serif}
+body{background:var(--bg)}
+h1,h2,h3,.brand strong{font-family:'Sora','Inter',"Segoe UI",sans-serif;letter-spacing:-.02em}
+.brand strong{background:var(--eac-grad);-webkit-background-clip:text;background-clip:text;color:transparent}
+button{background:#0b1828;border-color:#1c3350}
+button:hover{background:#10223a;border-color:rgba(45,212,255,.45)}
+button.primary{background:var(--eac-btn);border-color:transparent;color:#04121d}
+button.primary:hover{background:var(--eac-btn);filter:brightness(1.08)}
+input,select{background:#07111d;border-color:#1c3350}
+#sidebar,body:not(.live-mode) #sidebar{background:linear-gradient(165deg,#0b1828,#07111d 60%,#050b14);border-right:1px solid #1c3350}
+.nav-group-label{color:#8aa3ba}
+.nav:hover{background:rgba(45,212,255,.08)}
+.nav.active,#sidebar .nav.active{background:linear-gradient(90deg,rgba(45,212,255,.22),rgba(36,139,255,.10));color:#fff;box-shadow:inset 3px 0 var(--cyan)}
+#mobile-nav{background:rgba(5,11,20,.94);border-top:1px solid #1c3350}
+#mobile-nav .nav.active{color:var(--cyan);background:transparent;box-shadow:none}
+.panel{background:linear-gradient(180deg,#0b1828,#08131f);border-color:#1c3350;box-shadow:0 18px 40px rgba(0,0,0,.35)}
