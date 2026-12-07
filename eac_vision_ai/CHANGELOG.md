@@ -1,5 +1,13 @@
 # Novità
 
+## 0.2.2
+
+- **iPhone: niente più riquadro verde.** Alcune camere EZVIZ dichiarano un video
+  2560x1440 ma mandano immagini 1920x1080: l'iPhone riempiva di verde lo spazio
+  mancante. Ora il server legge la misura vera dal video e la comunica all'iPhone.
+- Il registro non mostra più errori quando un'app chiude la diretta prima che
+  parta.
+
 ## 0.2.1
 
 Le persone lontane non sfuggono più.

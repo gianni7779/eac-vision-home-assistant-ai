@@ -827,3 +827,21 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HevcFixTest(unittest.TestCase):
+    def test_ezviz_wrong_sdp_size_is_repaired_for_iphone(self):
+        import hevcfix
+        data = Path(__file__).resolve().parent / "data"
+        init = (data / "ezviz_init.mp4").read_bytes()
+        fragment = (data / "ezviz_fragment.m4s").read_bytes()
+        announced = hevcfix.sps_info(hevcfix.init_parameter_sets(init)[33])
+        self.assertEqual((announced["width"], announced["height"]), (2560, 1440))
+        fix = hevcfix.needed_fix(init, fragment)
+        self.assertIsNotNone(fix)
+        repaired = hevcfix.fix_init(init, fix)
+        real = hevcfix.sps_info(hevcfix.init_parameter_sets(repaired)[33])
+        self.assertEqual((real["width"], real["height"]), (1920, 1080))
+        self.assertIsNone(hevcfix.needed_fix(repaired, fragment))
+        self.assertIn(b"\x07\x80\x04\x38", repaired)  # sample entry 1920x1080
+        self.assertEqual(hevcfix.fix_codecs('CODECS="hvc1.1.6.L153.B0"', fix), 'CODECS="hvc1.1.6.L120.B0"')

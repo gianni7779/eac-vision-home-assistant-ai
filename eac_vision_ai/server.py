@@ -6,6 +6,7 @@ import os
 import re
 import secrets
 import signal
+import time
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
@@ -14,10 +15,14 @@ from aiohttp import WSMsgType, web
 
 from core import APP_NAME, APP_VERSION, FILE_RE, HA_REST, GO_API, MAX_CAMERAS, Vision
 from ai import VisionAI
+import hevcfix
 
 HERE = Path(__file__).resolve().parent
 DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 VISION_KEY = web.AppKey("vision", Vision)
+HLS_STREAMS: dict[str, str] = {}             # HLS session id -> go2rtc stream
+HEVC_FIXES: dict[str, tuple[float, dict | None]] = {}
+MSE_CODECS = "hvc1.1.6.L153.B0,avc1.640029,avc1.64002A,avc1.640033,mp4a.40.2"
 
 
 def vision(request: web.Request) -> Vision:
@@ -211,7 +216,12 @@ async def relay_live(request: web.Request) -> web.WebSocketResponse:
     except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
         raise web.HTTPBadGateway(text="Stream non disponibile") from exc
     client = web.WebSocketResponse(heartbeat=25, max_msg_size=8 * 1024 * 1024)
-    await client.prepare(request)
+    try:
+        await client.prepare(request)
+    except (AssertionError, ConnectionResetError):
+        # The app closed the live view before it opened: nothing to relay.
+        await upstream.close()
+        return client
 
     async def pump(source, target):
         async for msg in source:
@@ -282,6 +292,35 @@ async def nvr_info(request: web.Request) -> web.Response:
                               "latency": int(v.config.get("latency", 0) or 0)})
 
 
+async def hevc_fix(v: Vision, stream: str) -> dict | None:
+    """Real HEVC parameter sets of a camera whose SDP announces another size
+    (EZVIZ: 2560x1440 announced, 1920x1080 sent). Checked once every 10 min."""
+    cached = HEVC_FIXES.get(stream)
+    if cached and time.monotonic() < cached[0]:
+        return cached[1]
+    fix, ttl = None, 60
+    assert v.session
+    try:
+        async with v.session.ws_connect(GO_API.replace("http://", "ws://") + "/api/ws?src=" + quote(stream),
+                                        timeout=aiohttp.ClientWSTimeout(ws_close=2)) as ws:
+            await ws.send_json({"type": "mse", "value": MSE_CODECS})
+            parts: list[bytes] = []
+            async with asyncio.timeout(8):
+                async for msg in ws:
+                    if msg.type == WSMsgType.BINARY:
+                        parts.append(msg.data)
+                        if len(parts) == 2:
+                            break
+                    elif msg.type in {WSMsgType.CLOSE, WSMsgType.CLOSED, WSMsgType.ERROR}:
+                        break
+            if len(parts) == 2:
+                fix, ttl = hevcfix.needed_fix(parts[0], parts[1]), 600
+    except Exception:  # the repair must never stop the live video
+        pass
+    HEVC_FIXES[stream] = (time.monotonic() + ttl, fix)
+    return fix
+
+
 def rewrite_hls_playlist(source: str, key: str) -> str:
     suffix = "&key=" + quote(key, safe="")
     source = re.sub(r'URI="([^"]+\?[^\"]+)"', lambda match: 'URI="' + match.group(1) + suffix + '"', source)
@@ -321,6 +360,12 @@ async def hls(request: web.Request) -> web.Response:
             raise web.HTTPBadRequest(text="Formato HLS non valido")
         upstream_path = "/api/stream.m3u8?" + urlencode({"src": stream}) + ("&mp4" if mode == "mp4" else "")
     assert v.session
+    fix = None
+    if asset == "init.mp4":
+        cached = HEVC_FIXES.get(HLS_STREAMS.get(session_id, ""))
+        fix = cached[1] if cached else None
+    elif not asset and mode == "mp4":
+        fix = await hevc_fix(v, stream)
     attempts = 3 if asset.startswith("segment.") else 1
     for attempt in range(attempts):
         try:
@@ -329,8 +374,21 @@ async def hls(request: web.Request) -> web.Response:
                     data = await upstream.read()
                     if len(data) > 16 * 1024 * 1024:
                         raise web.HTTPBadGateway(text="Risposta HLS troppo grande")
+                    if fix and asset == "init.mp4":
+                        try:
+                            data = hevcfix.fix_init(data, fix)
+                        except Exception:
+                            pass
                     if not asset or asset.endswith(".m3u8"):
-                        data = rewrite_hls_playlist(data.decode("utf-8"), v.client_key).encode("utf-8")
+                        text = data.decode("utf-8")
+                        if fix:
+                            text = hevcfix.fix_codecs(text, fix)
+                            if not asset:
+                                for session in re.findall(r"id=([A-Za-z0-9]{8})", text):
+                                    HLS_STREAMS[session] = stream
+                                while len(HLS_STREAMS) > 200:
+                                    HLS_STREAMS.pop(next(iter(HLS_STREAMS)))
+                        data = rewrite_hls_playlist(text, v.client_key).encode("utf-8")
                     return web.Response(body=data, headers={"Content-Type": upstream.headers.get("Content-Type", "application/octet-stream")})
         except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
             if attempt + 1 == attempts:
