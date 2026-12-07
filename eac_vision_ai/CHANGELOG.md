@@ -1,5 +1,22 @@
 # Novità
 
+## 0.2.1
+
+Le persone lontane non sfuggono più.
+
+- **Movimenti piccoli e lontani.** Un secondo controllo del movimento, più fine e
+  senza sfocatura, vede anche chi passa lontano (per esempio fuori dal cancello,
+  dietro le sbarre). Appena c'è un piccolo cambiamento, la camera viene analizzata
+  ogni 0,7 s invece di aspettare il controllo lento.
+- **Zoom sulla zona del movimento.** Se il movimento è piccolo e in un punto
+  preciso, l'AI ingrandisce quella zona prima di analizzarla: una persona di pochi
+  pixel diventa grande abbastanza da essere riconosciuta. Ogni 1,5 / 2,5 / 4 s
+  resta comunque l'analisi dell'immagine intera.
+- **Scena ferma solo quando è davvero ferma.** Il controllo ogni 10 s parte solo
+  dopo 3 s senza nessun cambiamento, anche piccolo.
+- **Più core per l'AI.** Il modello usa tutti i core del mini PC tranne uno (prima
+  la metà), così ogni analisi è più veloce.
+
 ## 0.2.0
 
 AI più leggera, stesso rilevamento.

@@ -30,6 +30,10 @@ VAAPI_DEVICE = os.environ.get("EAC_VAAPI_DEVICE", "/dev/dri/renderD128")
 SMALL_H = .45          # boxes shorter than this get a zoomed second look
 STILL_FRACTION = .0002  # below this the scene is considered perfectly still
 STILL_INTERVAL_MS = 10000
+ACTIVE_INTERVAL_MS = 667   # small local change (a far person at the gate): look often
+ACTIVITY_HOLD_MS = 2000
+STILL_AFTER_MS = 3000      # "still" only after 3 s without any small change
+FOCUS_MAX_AREA = .25       # a localized change gets a zoomed look at that area
 EVENT_ID = re.compile(r"^\d{8}-\d{6}-[a-f0-9]{8}$")
 LABELS = ("persona", "veicolo", "animale")
 CLASSES = {0: "persona", 1: "veicolo", 2: "veicolo", 3: "veicolo", 5: "veicolo", 7: "veicolo",
@@ -125,18 +129,46 @@ def box_moved(first: list[float], current: list[float], distance: float = .03) -
 
 
 def should_queue_frame(motion: bool, last_queued: int, now: int, idle_interval_ms: int = 1500,
-                       still: bool = False) -> bool:
+                       still: bool = False, active: bool = False) -> bool:
     # A quiet full-frame motion gate must not make a distant person invisible:
     # any small change keeps the regular idle check. Only a perfectly still
     # image (nothing changed at all) waits for the slower safety check.
     if motion:
         return now - last_queued >= 333
+    if active:
+        return now - last_queued >= min(idle_interval_ms, ACTIVE_INTERVAL_MS)
     return now - last_queued >= (max(idle_interval_ms, STILL_INTERVAL_MS) if still else idle_interval_ms)
 
 
 def motion_mask(gray: np.ndarray, background: np.ndarray) -> np.ndarray:
     """160x90 change mask; a light blur removes sensor noise, not small people."""
     return cv2.absdiff(gray, cv2.convertScaleAbs(background)) > 25
+
+
+def micro_gray(frame: np.ndarray) -> np.ndarray:
+    """320x180 without blur: a person far away is still a few pixels here."""
+    return cv2.resize(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), (320, 180), interpolation=cv2.INTER_AREA)
+
+
+def micro_activity(gray: np.ndarray, previous: np.ndarray) -> tuple[np.ndarray, list[float] | None]:
+    """Frame-to-frame change of small objects. Returns the change pooled to the
+    160x90 motion grid and the box of the change, or None when nothing moved
+    (single noisy pixels are eroded away; a global light change is ignored)."""
+    diff = (cv2.absdiff(gray, previous) > 18).astype(np.uint8)
+    diff = cv2.erode(diff, np.ones((2, 2), np.uint8))
+    height, width = diff.shape
+    pooled = diff.reshape(height // 2, 2, width // 2, 2).max(axis=(1, 3)).astype(bool)
+    count = int(np.count_nonzero(diff))
+    if count < 3 or count > diff.size * .5:
+        return pooled, None
+    ys, xs = np.nonzero(diff)
+    x0, y0, x1, y1 = int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
+    return pooled, [x0 / width, y0 / height, (x1 - x0) / width, (y1 - y0) / height]
+
+
+def focus_box(box: list[float] | None) -> list[float] | None:
+    """Zoom only on a localized change; a wide change gets the normal full frame."""
+    return box if box is not None and box[2] * box[3] <= FOCUS_MAX_AREA else None
 
 
 def small_gray(frame: np.ndarray) -> np.ndarray:
@@ -146,7 +178,8 @@ def small_gray(frame: np.ndarray) -> np.ndarray:
 
 class Detector:
     def __init__(self, path: Path):
-        threads = max(1, min(4, (os.cpu_count() or 2) // 2))
+        cores = os.cpu_count() or 2
+        threads = max(1, min(4, cores - 1))
         opts = ort.SessionOptions()
         opts.intra_op_num_threads = threads
         opts.inter_op_num_threads = 1
@@ -155,7 +188,7 @@ class Detector:
         self.session = ort.InferenceSession(str(path), sess_options=opts, providers=["CPUExecutionProvider"])
         self.input_name = self.session.get_inputs()[0].name
         self.size = int(self.session.get_inputs()[0].shape[-1])
-        self.device = f"CPU · ONNX Runtime · {threads} thread"
+        self.device = f"CPU · ONNX Runtime · {threads} thread su {cores} core"
         cells = [(x, y, stride) for stride in (8, 16, 32)
                  for y in range(self.size // stride) for x in range(self.size // stride)]
         self.grid = np.asarray(cells, dtype=np.float32)
@@ -267,6 +300,7 @@ class VisionAI:
         self.rev = 1
         self.change = asyncio.Event()
         self.pending: dict[str, tuple[np.ndarray, np.ndarray, int, bool]] = {}
+        self.focus: dict[str, list[float] | None] = {}
         self.watchers: dict[str, asyncio.Task] = {}
         self.watch_inputs: dict[str, str] = {}
         self.low_streams: dict[str, str] = {}
@@ -417,6 +451,10 @@ class VisionAI:
                                                "tracks": {}, "error": "", "watching": False, "last_infer": 0,
                                                "motion_until": 0, "last_queued": 0, "frames": 0,
                                                "inferences": 0, "last_frame": 0})
+        runtime.setdefault("activity_until", 0)
+        runtime.setdefault("last_activity", 0)
+        runtime.setdefault("focus_looks", 0)
+        runtime.setdefault("last_full", 0)
         frame_size = 640 * 360 * 3
         while True:
             proc = None
@@ -429,6 +467,7 @@ class VisionAI:
                     stderr=asyncio.subprocess.PIPE, stdin=asyncio.subprocess.DEVNULL)
                 stderr_task = asyncio.create_task(collect_ffmpeg_errors(proc.stderr, error_chunks))
                 background = None
+                previous = None
                 while True:
                     raw = await asyncio.wait_for(proc.stdout.readexactly(frame_size), timeout=15)
                     frame = np.frombuffer(raw, np.uint8).reshape(360, 640, 3)
@@ -443,10 +482,18 @@ class VisionAI:
                         runtime["error"] = ""
                         self.changed()
                     gray = small_gray(frame)
+                    fine = micro_gray(frame)
                     if background is None:
                         background = gray.astype(np.float32)
+                        previous = fine
                         continue
                     mask = motion_mask(gray, background)
+                    micro, micro_box = micro_activity(fine, previous)
+                    previous = fine
+                    if micro_box is not None:
+                        runtime["activity_until"] = now + ACTIVITY_HOLD_MS
+                        runtime["last_activity"] = now
+                        mask = mask | micro
                     cv2.accumulateWeighted(gray, background, .08)
                     sensitivity = int(self.cam_config(cid)["sensitivity"])
                     area = (.008, .003, .001)[sensitivity]
@@ -457,10 +504,14 @@ class VisionAI:
                     if motion != runtime["motion"]:
                         runtime["motion"] = motion
                         self.changed()
+                    active = now < runtime["activity_until"]
+                    still = (now - runtime["last_activity"] >= STILL_AFTER_MS and fraction < STILL_FRACTION
+                             and not runtime["tracks"])
                     if should_queue_frame(motion, runtime["last_queued"], now,
                                           int(self.cam_config(cid)["idle_interval_ms"]),
-                                          still=fraction < STILL_FRACTION and not runtime["tracks"]):
-                        self.pending[cid] = (frame.copy(), mask, now, not motion)
+                                          still=still, active=active):
+                        self.focus[cid] = None if motion else focus_box(micro_box)
+                        self.pending[cid] = (frame.copy(), mask, now, not motion and micro_box is None)
                         runtime["last_queued"] = now
             except asyncio.CancelledError:
                 raise
@@ -500,9 +551,18 @@ class VisionAI:
                     continue
                 self.pending.pop(cid, None)
                 frame, mask, at, idle = item
+                focus = self.focus.pop(cid, None)
+                runtime = self.runtime[cid]
+                full_due = at - runtime.get("last_full", 0) >= int(self.cam_config(cid)["idle_interval_ms"])
                 start = time.monotonic()
                 try:
-                    detections = await asyncio.to_thread(self.detector.infer, frame)
+                    if focus is not None and not full_due:
+                        # Small far change (someone past the gate): zoom on that area.
+                        detections = await asyncio.to_thread(self.detector.crop, frame, focus)
+                        runtime["focus_looks"] = runtime.get("focus_looks", 0) + 1
+                    else:
+                        detections = await asyncio.to_thread(self.detector.infer, frame)
+                        runtime["last_full"] = at
                 except Exception as exc:
                     self.status_text = "Errore dell'AI: " + type(exc).__name__
                     self.changed()
@@ -510,7 +570,6 @@ class VisionAI:
                 ms = (time.monotonic() - start) * 1000
                 self.avg_ms = ms if not self.avg_ms else self.avg_ms * .95 + ms * .05
                 self.inferences += 1
-                runtime = self.runtime[cid]
                 runtime["last_infer"] = at
                 runtime["inferences"] += 1
                 try:
@@ -839,6 +898,7 @@ class VisionAI:
                          "source": "Profilo ONVIF leggero" if cid in self.low_streams else "Profilo principale",
                          "decode": runtime.get("decode", ""),
                          "frames": runtime.get("frames", 0), "inferences": runtime.get("inferences", 0),
+                         "focus_looks": runtime.get("focus_looks", 0),
                          "last_frame": runtime.get("last_frame", 0), "last_infer": runtime.get("last_infer", 0),
                          "limited": cfg["detect"] and cid not in admitted,
                          "frame_age_s": round((now - runtime["last_frame"]) / 1000, 1) if runtime.get("last_frame") else None,

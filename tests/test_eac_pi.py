@@ -732,6 +732,24 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(ai.should_queue_frame(False, 1000, 1000 + ai.STILL_INTERVAL_MS, still=True))
         self.assertTrue(ai.should_queue_frame(True, 1000, 1333, still=True))
 
+    def test_small_far_activity_is_looked_at_often_and_zoomed(self):
+        self.assertTrue(ai.should_queue_frame(False, 1000, 1000 + ai.ACTIVE_INTERVAL_MS, 2500, active=True))
+        self.assertFalse(ai.should_queue_frame(False, 1000, 1500, 2500, active=True))
+        previous = np.full((180, 320), 120, np.uint8)
+        current = previous.copy()
+        current[20:28, 290:293] = 200  # a person a few pixels tall past the gate
+        pooled, box = ai.micro_activity(current, previous)
+        self.assertEqual(pooled.shape, (90, 160))
+        self.assertTrue(pooled[10:14, 145:147].any())
+        self.assertIsNotNone(box)
+        self.assertGreater(box[0], .85)
+        self.assertEqual(ai.focus_box(box), box)
+        noisy = previous.copy()
+        noisy[::7, ::7] = 200  # isolated sensor noise is not activity
+        self.assertIsNone(ai.micro_activity(noisy, previous)[1])
+        self.assertIsNone(ai.micro_activity(np.full((180, 320), 220, np.uint8), previous)[1])
+        self.assertIsNone(ai.focus_box([0, 0, .8, .8]))
+
     async def test_second_look_rejects_small_false_person(self):
         detector = self._fresh_ai()
         detector.detector = type("Model", (), {"verify": lambda self, frame, det: None})()
