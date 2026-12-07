@@ -29,6 +29,11 @@ def vision(request: web.Request) -> Vision:
     return request.app[VISION_KEY]
 
 
+def low_streams(request: web.Request) -> dict:
+    """Light ONVIF profile of each camera (found by the AI), empty while the AI starts."""
+    return getattr(getattr(vision(request), "ai", None), "low_streams", None) or {}
+
+
 def ai_of(request: web.Request) -> VisionAI:
     ai = getattr(vision(request), "ai", None)
     if ai is None:
@@ -210,8 +215,12 @@ async def relay_live(request: web.Request) -> web.WebSocketResponse:
     if not v.relay or v.relay.returncode is not None:
         raise web.HTTPBadGateway(text="Motore video non disponibile")
     assert v.session
+    stream = cid
+    if request.query.get("sub") == "1":
+        # griglia: profilo ONVIF leggero (quello che usa già l'AI), molto più leggero per TV e Fire TV
+        stream = low_streams(request).get(cid) or cid
     try:
-        upstream = await v.session.ws_connect(GO_API.replace("http://", "ws://") + "/api/ws?src=" + quote(cid),
+        upstream = await v.session.ws_connect(GO_API.replace("http://", "ws://") + "/api/ws?src=" + quote(stream),
                                                heartbeat=25)
     except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
         raise web.HTTPBadGateway(text="Stream non disponibile") from exc
@@ -418,7 +427,8 @@ async def hls(request: web.Request) -> web.Response:
 
 async def nvr_cameras(request: web.Request) -> web.Response:
     v = vision(request)
-    cams = [{"id": cid, "name": cam.get("name", cid), "sub": False, "snapshot": True, "mjpeg": False,
+    low = low_streams(request)
+    cams = [{"id": cid, "name": cam.get("name", cid), "sub": cid in low, "snapshot": True, "mjpeg": False,
              "convert": False, "recorded": cam.get("mode") != "off" and bool(v.storage_root(require_space=False)),
              "recording": cid in v.recorders and v.recorders[cid].returncode is None,
              "recordedAudio": v.recorded_audio(cid)}

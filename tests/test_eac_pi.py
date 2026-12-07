@@ -669,6 +669,40 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
             await self.vision.session.close()
             await fake.close()
 
+    async def test_grid_uses_light_onvif_profile_when_asked(self):
+        self.vision.relay = SimpleNamespace(returncode=None)
+        self.vision.session = aiohttp.ClientSession()
+        self.vision.ai = SimpleNamespace(low_streams={self.cid: "ai_" + self.cid})
+        sources = []
+
+        async def fake_go2rtc(request):
+            sources.append(request.query["src"])
+            ws = web.WebSocketResponse()
+            await ws.prepare(request)
+            async for msg in ws:
+                if msg.type == WSMsgType.TEXT:
+                    await ws.send_bytes(b"fmp4")
+            return ws
+
+        app = web.Application()
+        app.router.add_get("/api/ws", fake_go2rtc)
+        fake = TestServer(app)
+        await fake.start_server()
+        old_api = server.GO_API
+        server.GO_API = str(fake.make_url("/")).rstrip("/")
+        try:
+            cams = await (await self.lan.get(f"/eacnvr/cameras?key={self.vision.client_key}")).json()
+            self.assertTrue(next(c for c in cams["cams"] if c["id"] == self.cid)["sub"])
+            for query in ("&sub=1", ""):
+                async with self.lan.ws_connect(f"/eacnvr/live?src={self.cid}{query}&key={self.vision.client_key}") as ws:
+                    await ws.send_json({"type": "mse", "value": "avc1.640029"})
+                    self.assertEqual((await ws.receive(timeout=3)).data, b"fmp4")
+            self.assertEqual(sources, ["ai_" + self.cid, self.cid])
+        finally:
+            server.GO_API = old_api
+            await self.vision.session.close()
+            await fake.close()
+
     async def test_live_websocket_repairs_ezviz_hevc_size(self):
         import hevcfix
         data = Path(__file__).resolve().parent / "data"

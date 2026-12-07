@@ -1,5 +1,12 @@
 # Novità
 
+## 0.2.4
+
+- **Griglie da 6 o più camere su TV e Fire TV.** Le app possono chiedere il profilo
+  ONVIF leggero di ogni camera, quello che usa già l'AI. Con più di 4 riquadri la
+  griglia lo usa da sola, così TV LG e Fire TV mostrano 6 camere dal vivo. Fino a 4
+  riquadri resta il video HD.
+
 ## 0.2.3
 
 - **Fire TV e PC: video dal vivo anche per le camere EZVIZ "2560x1440".** La stessa
