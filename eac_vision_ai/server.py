@@ -223,16 +223,34 @@ async def relay_live(request: web.Request) -> web.WebSocketResponse:
         await upstream.close()
         return client
 
-    async def pump(source, target):
+    async def pump(source, target, repair=False):
+        held = None
         async for msg in source:
             if msg.type == WSMsgType.TEXT:
                 await target.send_str(msg.data)
             elif msg.type == WSMsgType.BINARY:
-                await target.send_bytes(msg.data)
+                data = msg.data
+                if repair and held is None and b"hvcC" in data[:4096]:
+                    held = data  # HEVC init: wait for the first fragment to check its real size
+                    continue
+                if held is not None:
+                    try:
+                        fix = hevcfix.needed_fix(held, data)
+                        if fix:
+                            held = hevcfix.fix_init(held, fix)
+                    except Exception:
+                        pass
+                    await target.send_bytes(held)
+                    held, repair = None, False
+                elif repair and held is None:
+                    repair = False
+                await target.send_bytes(data)
             elif msg.type in {WSMsgType.CLOSE, WSMsgType.CLOSED, WSMsgType.ERROR}:
                 break
 
-    tasks = [asyncio.create_task(pump(client, upstream)), asyncio.create_task(pump(upstream, client))]
+    # The init segment carries the size announced by the camera; EZVIZ cameras can
+    # announce 2560x1440 and send 1920x1080, which Fire TV/iPhone then refuse or paint green.
+    tasks = [asyncio.create_task(pump(client, upstream)), asyncio.create_task(pump(upstream, client, repair=True))]
     done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
     for task in pending:
         task.cancel()

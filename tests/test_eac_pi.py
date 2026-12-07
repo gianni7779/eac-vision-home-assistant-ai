@@ -669,6 +669,43 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
             await self.vision.session.close()
             await fake.close()
 
+    async def test_live_websocket_repairs_ezviz_hevc_size(self):
+        import hevcfix
+        data = Path(__file__).resolve().parent / "data"
+        init = (data / "ezviz_init.mp4").read_bytes()
+        fragment = (data / "ezviz_fragment.m4s").read_bytes()
+        self.vision.relay = SimpleNamespace(returncode=None)
+        self.vision.session = aiohttp.ClientSession()
+
+        async def fake_go2rtc(request):
+            ws = web.WebSocketResponse()
+            await ws.prepare(request)
+            async for msg in ws:
+                if msg.type == WSMsgType.TEXT:
+                    await ws.send_json({"type": "mse", "value": "video/mp4; codecs=\"hvc1.1.6.L153.B0\""})
+                    await ws.send_bytes(init)
+                    await ws.send_bytes(fragment)
+            return ws
+
+        app = web.Application()
+        app.router.add_get("/api/ws", fake_go2rtc)
+        fake = TestServer(app)
+        await fake.start_server()
+        old_api = server.GO_API
+        server.GO_API = str(fake.make_url("/")).rstrip("/")
+        try:
+            async with self.lan.ws_connect(f"/eacnvr/live?src={self.cid}&key={self.vision.client_key}") as ws:
+                await ws.send_json({"type": "mse", "value": "hvc1.1.6.L153.B0"})
+                self.assertEqual((await ws.receive(timeout=3)).json()["type"], "mse")
+                repaired = (await ws.receive(timeout=3)).data
+                info = hevcfix.sps_info(hevcfix.init_parameter_sets(repaired)[33])
+                self.assertEqual((info["width"], info["height"]), (1920, 1080))
+                self.assertEqual((await ws.receive(timeout=3)).data, fragment)
+        finally:
+            server.GO_API = old_api
+            await self.vision.session.close()
+            await fake.close()
+
     async def test_home_assistant_onvif_and_motion_events(self):
         async def states(_request):
             return web.json_response([

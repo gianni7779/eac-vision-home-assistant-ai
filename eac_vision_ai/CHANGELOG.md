@@ -1,5 +1,12 @@
 # Novità
 
+## 0.2.3
+
+- **Fire TV e PC: video dal vivo anche per le camere EZVIZ "2560x1440".** La stessa
+  correzione della 0.2.2 vale ora anche per la diretta usata da Fire TV, TV e PC:
+  la camera che dichiara 2560x1440 ma manda 1920x1080 non viene più scambiata per
+  un video troppo pesante.
+
 ## 0.2.2
 
 - **iPhone: niente più riquadro verde.** Alcune camere EZVIZ dichiarano un video
