@@ -339,18 +339,24 @@ class Controls:
             entity = e["entity_id"]
             if entity in hide:
                 continue
+            key = self._key(e)
+            # ONVIF crea tergicristallo, autofocus e data/ora per tutte le telecamere: inutili qui
+            if e.get("platform") == "onvif" and (key in ("wiper", "autofocus") or entity.endswith("_set_system_date_and_time")
+                                                  or entity.endswith("_tergicristallo") or entity.endswith("_autofocus")):
+                continue
             state = self.v.states.get(entity, {})
             attrs = state.get("attributes", {}) or {}
             domain = entity.split(".", 1)[0]
             name = e.get("name") or attrs.get("friendly_name") or e.get("original_name") or entity
             dev = self.devices.get(e.get("device_id", ""), {})
-            dname = dev.get("name_by_user") or dev.get("name") or ""
-            if dname and name.lower().startswith(dname.lower() + " "):
-                name = name[len(dname) + 1:]
+            for dname in (dev.get("name_by_user") or "", dev.get("name") or "", dev.get("model") or ""):
+                if dname and name.lower().startswith(dname.lower() + " "):
+                    name = name[len(dname) + 1:]
+            name = {"Reboot": "Riavvia la telecamera"}.get(name, name)
             item = {"entity": entity, "kind": domain, "name": name[:1].upper() + name[1:],
                     "state": state.get("state", ""), "group": "EZVIZ" if e.get("platform") == "ezviz" else "ONVIF",
                     "category": e.get("entity_category") or "",
-                    "available": state.get("state") not in ("unavailable", "unknown") or domain == "button"}
+                    "available": state.get("state") != "unavailable"}
             if domain == "select":
                 item["options"] = [str(o) for o in attrs.get("options", []) if isinstance(o, (str, int, float))]
             elif domain == "number":
