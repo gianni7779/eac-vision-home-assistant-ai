@@ -1,5 +1,12 @@
 # Novità
 
+## 0.2.10
+
+- **Audio riparato da solo.** Ogni 10 minuti il registratore ascolta ogni telecamera: se una manda
+  solo silenzio digitale per mezz'ora (capita con le EZVIZ H8c appena accese), accende il microfono
+  EZVIZ se era spento e riavvia la telecamera, al massimo una volta ogni 12 ore. Un posto
+  silenzioso di notte non conta come guasto.
+
 ## 0.2.9
 
 - Impostazioni telecamera più pulite: nascosti tergicristallo, autofocus e data/ora che ONVIF crea anche

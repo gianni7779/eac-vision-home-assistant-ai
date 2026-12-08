@@ -62,6 +62,10 @@ class Controls:
         self._cloud_moving: dict[str, tuple[str, str]] = {}
         self._cloud_stop: dict[str, asyncio.Task] = {}
         self.last_ptz: dict[str, str] = {}
+        # Guardia audio: alcune EZVIZ (es. H8c appena installate) mandano solo silenzio digitale
+        # finché non vengono riavviate. Qui si misura e si ripara da soli.
+        self.audio_guard: dict[str, dict] = {}
+        self._guard_task: asyncio.Task | None = None
 
     # ------------------------------------------------------------------ account EZVIZ di Home Assistant (PTZ diretto)
     def ezviz_cloud(self) -> dict | None:
@@ -484,6 +488,91 @@ class Controls:
                 Path(path).unlink(missing_ok=True)
 
 
+AUDIO_ZERO_DB = -90.5      # media sotto questa soglia = campioni tutti a zero (non un posto silenzioso)
+AUDIO_SILENT_CHECKS = 3    # tre misure di fila (circa 30 minuti) prima di intervenire
+AUDIO_FIX_EVERY = 12 * 3600
+
+
+async def audio_level(c: "Controls", cid: str, seconds: int = 15) -> float | None:
+    """Volume medio (dB) della traccia audio dal vivo, None se la telecamera non ha audio."""
+    ffmpeg = os.environ.get("EAC_FFMPEG", "/usr/bin/ffmpeg")
+    if not os.path.exists(ffmpeg):
+        return None
+    proc = await asyncio.create_subprocess_exec(
+        ffmpeg, "-hide_banner", "-nostats", "-rtsp_transport", "tcp", "-i", "rtsp://127.0.0.1:18554/" + cid,
+        "-t", str(seconds), "-map", "0:a:0", "-af", "volumedetect", "-f", "null", "-",
+        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
+    try:
+        _, err = await asyncio.wait_for(proc.communicate(), seconds + 30)
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
+        return None
+    m = re.search(r"mean_volume:\s*(-?[0-9.]+|-inf) dB", err.decode(errors="ignore"))
+    if not m:
+        return None
+    return -91.0 if m.group(1) == "-inf" else float(m.group(1))
+
+
+async def audio_check(c: "Controls", cid: str) -> None:
+    g = c.audio_guard.setdefault(cid, {"silent": 0, "fixed_at": 0.0})
+    level = await audio_level(c, cid)
+    g["level"] = level
+    g["checked"] = time.strftime("%H:%M")
+    if level is None:
+        g["silent"] = 0
+        g["state"] = "nessuna traccia audio"
+        return
+    if level > AUDIO_ZERO_DB:
+        g["silent"] = 0
+        g["state"] = "ok"
+        return
+    g["silent"] += 1
+    g["state"] = "silenzio digitale %d/%d" % (g["silent"], AUDIO_SILENT_CHECKS)
+    if g["silent"] < AUDIO_SILENT_CHECKS or time.time() - g["fixed_at"] < AUDIO_FIX_EVERY:
+        return
+    await c.refresh_devices(force=True)
+    done = []
+    for e in c.entities_for(cid):
+        entity = e["entity_id"]
+        domain = entity.split(".", 1)[0]
+        if domain == "switch" and c._key(e) == "audio" and c.v.states.get(entity, {}).get("state") == "off":
+            await c.call("switch", "turn_on", {"entity_id": entity})
+            done.append("microfono acceso")
+    reboot = [e["entity_id"] for e in c.entities_for(cid) if e["entity_id"].startswith("button.")
+              and (c._key(e) == "reboot" or e["entity_id"].endswith("_reboot"))]
+    if reboot:
+        await asyncio.sleep(3)
+        await c.call("button", "press", {"entity_id": reboot[0]})
+        done.append("telecamera riavviata")
+    g["fixed_at"] = time.time()
+    g["silent"] = 0
+    g["state"] = ("riparata: " + ", ".join(done)) if done else "audio muto: nessun comando di riavvio in Home Assistant"
+    g["fixed"] = time.strftime("%d/%m %H:%M")
+    print("EAC Vision: audio muto su " + cid + " -> " + g["state"], flush=True)
+
+
+async def audio_guard_loop(c: "Controls") -> None:
+    await asyncio.sleep(180)
+    while True:
+        try:
+            relay = getattr(c.v, "relay", None)
+            if relay and relay.returncode is None:
+                for cid, _ in c.v.configured():
+                    try:
+                        await audio_check(c, cid)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:
+                        c.audio_guard.setdefault(cid, {"silent": 0, "fixed_at": 0.0})["state"] = "errore: " + str(exc)[:80]
+                    await asyncio.sleep(3)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass
+        await asyncio.sleep(600)
+
+
 async def diagnostics(c: "Controls") -> dict:
     out = {"ezviz_cloud": bool(c.ezviz_cloud()), "ptz": c.last_ptz, "streams": {}, "talk": {k: v[1] for k, v in c._talk_cache.items()}}
     try:
@@ -497,6 +586,7 @@ async def diagnostics(c: "Controls") -> dict:
     except Exception as exc:
         out["streams_error"] = str(exc)
     out["recorder_audio"] = dict(getattr(c.v, "recorder_audio_source", {}))
+    out["audio_guard"] = c.audio_guard
     return out
 
 
@@ -562,6 +652,13 @@ def add_routes(app: web.Application, controls_of, cid_of, prefix: str = "/eacnvr
 
     if prefix != "/eacnvr":
         app.router.add_get(prefix + "/diag", diag)
+    elif os.environ.get("SUPERVISOR_TOKEN"):
+        async def start_guard(app_):
+            c = next((x.controls for x in app_.values() if hasattr(x, "controls")), None)
+            if c and not c._guard_task:
+                c._guard_task = asyncio.create_task(audio_guard_loop(c))
+
+        app.on_startup.append(start_guard)
     app.router.add_get(prefix + "/controls", quick)
     app.router.add_get(prefix + "/ptz", ptz)
     app.router.add_post(prefix + "/ptz", ptz)
