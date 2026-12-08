@@ -1,5 +1,11 @@
 # Novità
 
+## 0.2.8
+
+- **PTZ senza ritardo.** Con l'account EZVIZ di Home Assistant la telecamera parte quando premi
+  e si ferma appena lasci (prima faceva un passo alla volta e continuava dopo il rilascio).
+- Diagnostica per l'assistenza (flussi audio delle telecamere).
+
 ## 0.2.7
 
 - **Comandi della telecamera anche nel pannello web.** Aprendo una telecamera dal pannello

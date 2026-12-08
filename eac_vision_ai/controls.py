@@ -14,7 +14,9 @@ Da queste entità nascono:
 from __future__ import annotations
 
 import asyncio
+import json
 import os
+import uuid
 import re
 import tempfile
 import time
@@ -29,6 +31,10 @@ PTZ_DIRS = ("up", "down", "left", "right")
 FLASH_KEYS = {"flashlight", "light", "white_light", "floodlight", "spotlight", "alarm_light"}
 MAX_TALK_BYTES = 3 * 1024 * 1024
 WS_TIMEOUT = 15
+HA_CONFIG = Path(os.environ.get("EAC_HA_CONFIG", "/homeassistant"))
+# Stesse intestazioni del client EZVIZ usato da Home Assistant (pyezvizapi)
+EZ_HEADERS = {"User-Agent": "okhttp/3.12.1", "clientType": "3", "customno": "1000001",
+              "clientNo": "web_site", "clientVersion": "3.6.3.0601", "lang": "en"}
 
 
 def _norm(text: str) -> str:
@@ -52,6 +58,52 @@ class Controls:
         self._ptz: dict[str, asyncio.Task] = {}
         self._talk: dict[str, float] = {}
         self._talk_cache: dict[str, tuple[float, str]] = {}
+        self._cloud: tuple[float, dict | None] = (0.0, None)
+        self._cloud_moving: dict[str, tuple[str, str]] = {}
+        self._cloud_stop: dict[str, asyncio.Task] = {}
+        self.last_ptz: dict[str, str] = {}
+
+    # ------------------------------------------------------------------ account EZVIZ di Home Assistant (PTZ diretto)
+    def ezviz_cloud(self) -> dict | None:
+        """Accesso EZVIZ salvato dall'integrazione di Home Assistant (sola lettura)."""
+        path = HA_CONFIG / ".storage" / "core.config_entries"
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            return None
+        if self._cloud[0] == mtime:
+            return self._cloud[1]
+        found = None
+        try:
+            entries = json.loads(path.read_text(encoding="utf-8")).get("data", {}).get("entries", [])
+            for entry in entries:
+                data = entry.get("data") if isinstance(entry, dict) else None
+                if entry.get("domain") == "ezviz" and isinstance(data, dict) and data.get("session_id") and data.get("url"):
+                    found = {"url": str(data["url"]), "session": str(data["session_id"])}
+                    break
+        except (OSError, ValueError, AttributeError):
+            found = None
+        self._cloud = (mtime, found)
+        return found
+
+    def ezviz_serial_for(self, cid: str) -> str:
+        did = self.ezviz_device_for(cid)
+        return self._ezviz_serial(self.devices.get(did, {})) if did else ""
+
+    async def cloud_ptz(self, serial: str, direction: str, action: str) -> None:
+        tok = self.ezviz_cloud()
+        if not tok or not self.v.session:
+            raise RuntimeError("account EZVIZ non letto")
+        url = "https://" + tok["url"] + "/v3/devices/" + quote(serial, safe="") + "/ptzControl"
+        data = {"command": direction.upper(), "action": action.upper(), "channelNo": "1", "speed": "5",
+                "uuid": str(uuid.uuid4()), "serial": serial}
+        async with self.v.session.put(url, data=data, headers=dict(EZ_HEADERS, sessionId=tok["session"]),
+                                      timeout=aiohttp.ClientTimeout(total=6)) as r:
+            body = await r.json(content_type=None)
+        meta = body.get("meta", {}) if isinstance(body, dict) else {}
+        code = str(meta.get("code", body.get("resultCode", "")) if isinstance(body, dict) else "")
+        if code not in ("200", "0"):
+            raise RuntimeError("EZVIZ " + code + " " + str(meta.get("message", ""))[:80])
 
     # ------------------------------------------------------------------ Home Assistant
     async def refresh_devices(self, force: bool = False) -> None:
@@ -219,14 +271,48 @@ class Controls:
         old = self._ptz.pop(cid, None)
         if old:
             old.cancel()
+        moving = self._cloud_moving.pop(cid, None)
+        stopper = self._cloud_stop.pop(cid, None)
+        if stopper:
+            stopper.cancel()
         if action != "start":
+            if moving:
+                try:
+                    await self.cloud_ptz(moving[0], moving[1], "stop")
+                except Exception as exc:
+                    self.last_ptz[cid] = "stop: " + str(exc)[:120]
             return
+        if moving:
+            try:
+                await self.cloud_ptz(moving[0], moving[1], "stop")
+            except Exception:
+                pass
+        # 1) diretto sull'account EZVIZ: si muove finché tieni premuto, si ferma subito al rilascio
+        serial = self.ezviz_serial_for(cid)
+        if serial and self.ezviz_cloud():
+            try:
+                await self.cloud_ptz(serial, direction, "start")
+                self._cloud_moving[cid] = (serial, direction)
+                self.last_ptz[cid] = "diretto ok"
+
+                async def safety():          # se l'app perde il rilascio, si ferma da sola
+                    try:
+                        await asyncio.sleep(25)
+                        if self._cloud_moving.pop(cid, None):
+                            await self.cloud_ptz(serial, direction, "stop")
+                    except (asyncio.CancelledError, Exception):
+                        pass
+                self._cloud_stop[cid] = asyncio.create_task(safety())
+                return
+            except Exception as exc:
+                self.last_ptz[cid] = "diretto non riuscito, uso i pulsanti HA: " + str(exc)[:120]
+        # 2) pulsanti PTZ di Home Assistant (un passo per pressione)
         await self.call("button", "press", {"entity_id": button})
 
         async def repeat():
             try:
                 for _ in range(15):          # tenendo premuto continua a muovere (max ~20 s)
-                    await asyncio.sleep(1.3)
+                    await asyncio.sleep(0.4)
                     await self.call("button", "press", {"entity_id": button})
             except (asyncio.CancelledError, web.HTTPException):
                 pass
@@ -392,6 +478,22 @@ class Controls:
                 Path(path).unlink(missing_ok=True)
 
 
+async def diagnostics(c: "Controls") -> dict:
+    out = {"ezviz_cloud": bool(c.ezviz_cloud()), "ptz": c.last_ptz, "streams": {}, "talk": {k: v[1] for k, v in c._talk_cache.items()}}
+    try:
+        async with c.v.session.get(c.go_api + "/api/streams") as r:
+            info = await r.json(content_type=None)
+        for name, s in (info or {}).items():
+            prods = []
+            for p in (s or {}).get("producers") or []:
+                prods.append({"medias": p.get("medias"), "url": str(p.get("url", ""))[:12]})
+            out["streams"][name] = prods
+    except Exception as exc:
+        out["streams_error"] = str(exc)
+    out["recorder_audio"] = dict(getattr(c.v, "recorder_audio_source", {}))
+    return out
+
+
 def add_routes(app: web.Application, controls_of, cid_of, prefix: str = "/eacnvr") -> None:
     """Rotte per le app EAC Vision (LAN con chiave, prefix /eacnvr) e per il pannello (ingress, prefix /api/cam)."""
 
@@ -449,6 +551,11 @@ def add_routes(app: web.Application, controls_of, cid_of, prefix: str = "/eacnvr
         await controls_of(request).talk(cid, request)
         return web.json_response({"ok": True})
 
+    async def diag(request):
+        return web.json_response(await diagnostics(controls_of(request)))
+
+    if prefix != "/eacnvr":
+        app.router.add_get(prefix + "/diag", diag)
     app.router.add_get(prefix + "/controls", quick)
     app.router.add_get(prefix + "/ptz", ptz)
     app.router.add_post(prefix + "/ptz", ptz)
