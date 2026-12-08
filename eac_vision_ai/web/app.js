@@ -212,6 +212,80 @@ function loadDetailCamera(id) {
   $('detail-snapshot').src=apiUrl('api/snapshot/'+encodeURIComponent(id)+'?t='+Date.now());
   detailStatus('Collegamento al video…');
   startDetailStream(id,true);
+  $('detail-ptz').hidden=true;$('detail-ptz-toggle').setAttribute('aria-pressed','false');
+  loadDetailQuick(id);
+}
+let detailQuick=null,ptzActive='';
+function camApi(path,cid,params=''){return 'api/cam/'+path+'?cam='+encodeURIComponent(cid)+(params?'&'+params:'')}
+function renderDetailQuick(){
+  const q=detailQuick||{};
+  $('detail-ptz-toggle').hidden=!q.ptz;$('detail-light').hidden=!q.light;$('detail-siren').hidden=!q.siren;$('detail-settings').hidden=!detailQuick;
+  $('detail-light').textContent=q.lightOn?'💡 Faretto acceso':'💡 Faretto';$('detail-light').setAttribute('aria-pressed',String(!!q.lightOn));
+  $('detail-siren').textContent=q.sirenOn?'🚨 Sirena attiva':'🚨 Sirena';
+  if(!q.ptz){$('detail-ptz').hidden=true;$('detail-ptz-toggle').setAttribute('aria-pressed','false')}
+}
+async function loadDetailQuick(id){
+  detailQuick=null;renderDetailQuick();
+  try{const q=await request(camApi('controls',id));if(detailCamId===id){detailQuick=q;renderDetailQuick()}}catch{}
+}
+async function ptzMove(dir,action){
+  if(!detailCamId)return;
+  try{await request(camApi('ptz',detailCamId,'dir='+dir+'&action='+action),{method:'POST'})}catch(error){toast(error.message)}
+}
+async function toggleDetailLight(){
+  if(!detailCamId)return;const id=detailCamId,on=!(detailQuick&&detailQuick.lightOn);
+  $('detail-light').disabled=true;
+  try{await request(camApi('light',id,'on='+(on?1:0)),{method:'POST'});toast(on?'Faretto acceso':'Faretto spento');if(detailQuick)detailQuick.lightOn=on;renderDetailQuick();loadDetailQuick(id)}catch(error){toast(error.message)}
+  $('detail-light').disabled=false;
+}
+async function detailSiren(){
+  if(!detailCamId)return;const id=detailCamId,on=!(detailQuick&&detailQuick.sirenOn);
+  if(on&&!confirm('Far suonare la sirena della telecamera? Suona davvero.'))return;
+  try{await request(camApi('siren',id,'on='+(on?1:0)),{method:'POST'});toast(on?'Sirena attivata':'Sirena spenta');if(detailQuick)detailQuick.sirenOn=on;renderDetailQuick()}catch(error){toast(error.message)}
+}
+let camsetBusy='';
+function camsetTitle(o){o=String(o||'').replace(/_/g,' ');return o.charAt(0).toUpperCase()+o.slice(1)}
+function renderCamSettings(cid,data){
+  const list=$('camset-list');list.textContent='';
+  const items=data.items||[];
+  $('camset-hint').textContent=items.length?'Le impostazioni cambiano subito sulla telecamera.':'Home Assistant non offre impostazioni per questa telecamera. Per sirena, faretto e opzioni EZVIZ aggiungi l’integrazione EZVIZ e, se serve, scegli il dispositivo nella scheda della telecamera (Impostazioni).';
+  let group='';
+  for(const s of items){
+    const g=s.category==='diagnostic'?'DIAGNOSTICA':s.group;
+    if(g!==group){group=g;const h=document.createElement('h3');h.textContent=g;list.appendChild(h)}
+    const row=document.createElement('div');row.className='camset-row';
+    const label=document.createElement('span');label.textContent=s.name+(s.available?'':' (non disponibile)');row.appendChild(label);
+    const wait=camsetBusy===s.entity;
+    if(['switch','siren','light'].includes(s.kind)){
+      const sw=document.createElement('input');sw.type='checkbox';sw.checked=s.state==='on';sw.disabled=wait||!s.available;
+      sw.addEventListener('change',()=>applyCamSetting(cid,s,sw.checked?'1':'0'));row.appendChild(sw);
+    }else if(s.kind==='select'){
+      const sel=document.createElement('select');sel.disabled=wait||!s.available;
+      for(const o of s.options||[]){const op=document.createElement('option');op.value=o;op.textContent=camsetTitle(o);sel.appendChild(op)}
+      sel.value=s.state;sel.addEventListener('change',()=>applyCamSetting(cid,s,sel.value));row.appendChild(sel);
+    }else if(s.kind==='number'){
+      const n=document.createElement('input');n.type='range';n.min=s.min??0;n.max=s.max??100;n.step=s.step||1;n.value=s.state;n.disabled=wait||!s.available;
+      const v=document.createElement('b');v.textContent=s.state+(s.unit?' '+s.unit:'');
+      n.addEventListener('input',()=>{v.textContent=n.value+(s.unit?' '+s.unit:'')});
+      n.addEventListener('change',()=>applyCamSetting(cid,s,n.value));row.appendChild(n);row.appendChild(v);
+    }else if(s.kind==='button'){
+      const b=document.createElement('button');b.type='button';b.textContent=wait?'Invio…':'Esegui';b.disabled=wait;
+      b.addEventListener('click',()=>{if(confirm(s.name+': inviare il comando alla telecamera?'))applyCamSetting(cid,s,'1')});row.appendChild(b);
+    }
+    list.appendChild(row);
+  }
+}
+async function applyCamSetting(cid,s,value){
+  camsetBusy=s.entity;
+  try{const data=await request(camApi('camsettings',cid,'entity='+encodeURIComponent(s.entity)+'&value='+encodeURIComponent(value)),{method:'POST'});camsetBusy='';renderCamSettings(cid,data);if(data.quick&&detailCamId===cid){detailQuick=data.quick;renderDetailQuick()}}
+  catch(error){camsetBusy='';toast(error.message);openCamSettings(cid,true)}
+}
+async function openCamSettings(cid,keep=false){
+  const cam=(state&&state.cameras||[]).find(c=>c.id===cid);
+  $('camset-title').textContent='Impostazioni · '+(cam?cam.name:'telecamera');
+  if(!keep){$('camset-list').textContent='';$('camset-hint').textContent='Carico le impostazioni da Home Assistant…'}
+  if(!$('camset-dialog').open)$('camset-dialog').showModal();
+  try{renderCamSettings(cid,await request(camApi('camsettings',cid)))}catch(error){$('camset-hint').textContent=error.message}
 }
 function openCameraDetail(id) {
   if(!state||page!=='live')return;
@@ -695,6 +769,18 @@ $('detail-close').addEventListener('click',()=>closeCameraDetail());
 $('detail-prev').addEventListener('click',()=>changeDetailCamera(-1));
 $('detail-next').addEventListener('click',()=>changeDetailCamera(1));
 $('detail-reload').addEventListener('click',()=>{if(detailCamId)loadDetailCamera(detailCamId)});
+$('detail-ptz-toggle').addEventListener('click',()=>{const p=$('detail-ptz');p.hidden=!p.hidden;$('detail-ptz-toggle').setAttribute('aria-pressed',String(!p.hidden))});
+$('detail-light').addEventListener('click',toggleDetailLight);
+$('detail-siren').addEventListener('click',detailSiren);
+$('detail-settings').addEventListener('click',()=>{if(detailCamId)openCamSettings(detailCamId)});
+$('camset-close').addEventListener('click',()=>$('camset-dialog').close());
+for(const b of document.querySelectorAll('#detail-ptz button')){
+  const dir=b.dataset.dir;
+  const start=e=>{e.preventDefault();if(ptzActive)return;ptzActive=dir;b.classList.add('pressed');ptzMove(dir,'start')};
+  const stop=()=>{if(ptzActive!==dir)return;ptzActive='';b.classList.remove('pressed');ptzMove(dir,'stop')};
+  b.addEventListener('pointerdown',start);b.addEventListener('pointerup',stop);b.addEventListener('pointerleave',stop);b.addEventListener('pointercancel',stop);
+  b.addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&!e.repeat)start(e)});b.addEventListener('keyup',e=>{if(e.key==='Enter'||e.key===' ')stop()});
+}
 $('detail-audio').addEventListener('click',()=>{
   if(!detailCamId||!detailAudioAvailable)return;
   detailAudioOn=!detailAudioOn;

@@ -392,8 +392,8 @@ class Controls:
                 Path(path).unlink(missing_ok=True)
 
 
-def add_routes(app: web.Application, controls_of, cid_of) -> None:
-    """Rotte LAN (con chiave) per le app EAC Vision."""
+def add_routes(app: web.Application, controls_of, cid_of, prefix: str = "/eacnvr") -> None:
+    """Rotte per le app EAC Vision (LAN con chiave, prefix /eacnvr) e per il pannello (ingress, prefix /api/cam)."""
 
     async def quick(request):
         cid = cid_of(request)
@@ -449,13 +449,13 @@ def add_routes(app: web.Application, controls_of, cid_of) -> None:
         await controls_of(request).talk(cid, request)
         return web.json_response({"ok": True})
 
-    app.router.add_get("/eacnvr/controls", quick)
-    app.router.add_get("/eacnvr/ptz", ptz)
-    app.router.add_post("/eacnvr/ptz", ptz)
-    app.router.add_get("/eacnvr/siren", siren)
-    app.router.add_post("/eacnvr/siren", siren)
-    app.router.add_get("/eacnvr/light", light)
-    app.router.add_post("/eacnvr/light", light)
-    app.router.add_get("/eacnvr/camsettings", settings)
-    app.router.add_post("/eacnvr/camsettings", settings)
-    app.router.add_post("/eacnvr/talk", talk)
+    app.router.add_get(prefix + "/controls", quick)
+    app.router.add_get(prefix + "/ptz", ptz)
+    app.router.add_post(prefix + "/ptz", ptz)
+    app.router.add_get(prefix + "/siren", siren)
+    app.router.add_post(prefix + "/siren", siren)
+    app.router.add_get(prefix + "/light", light)
+    app.router.add_post(prefix + "/light", light)
+    app.router.add_get(prefix + "/camsettings", settings)
+    app.router.add_post(prefix + "/camsettings", settings)
+    app.router.add_post(prefix + "/talk", talk)

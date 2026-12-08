@@ -170,3 +170,19 @@ body.reorder-mode #camera-grid .tile.move-source, body.reorder-mode #camera-grid
   #timeline-clock { font-size:1.1rem; }
   .settings-row { align-items:stretch; flex-direction:column; }
 }
+
+/* comandi telecamera (Home Assistant: EZVIZ / ONVIF) */
+.detail-ptz { position:absolute; z-index:3; right:18px; bottom:18px; display:flex; flex-direction:column; align-items:center; gap:6px; padding:10px; border-radius:16px; background:#0b1828d9; border:1px solid #2a4a6a; touch-action:none; user-select:none; }
+.detail-ptz > div { display:flex; gap:6px; }
+.detail-ptz button { width:54px; height:48px; font-size:1.2rem; border-radius:12px; touch-action:none; }
+.detail-ptz button.pressed { background:#1aa6d7; border-color:#66cefb; }
+.detail-ptz small { color:#99bbcd; font-size:.72rem; }
+.detail-controls #detail-light[aria-pressed="true"] { background:#5a4210; border-color:#ff9f0a; }
+.detail-controls #detail-ptz-toggle[aria-pressed="true"] { background:#2a4a6a; border-color:#66cefb; }
+.camset-dialog { width:min(560px,94vw); }
+.camset-list { display:flex; flex-direction:column; gap:10px; max-height:62vh; overflow-y:auto; }
+.camset-list h3 { margin:12px 0 0; font-size:.75rem; letter-spacing:.12em; color:#2dd4ff; }
+.camset-row { display:flex; align-items:center; gap:10px; padding:9px 11px; border-radius:11px; background:#10223a; border:1px solid #2a4a6a; }
+.camset-row > span { flex:1; }
+.camset-row input[type=checkbox] { width:22px; height:22px; }
+.camset-row input[type=range] { width:140px; }

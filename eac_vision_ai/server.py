@@ -576,6 +576,7 @@ def make_ingress(v: Vision) -> web.Application:
     app.router.add_post("/api/refresh", refresh)
     app.router.add_post("/api/cameras/{cid}", set_camera)
     app.router.add_get("/api/ezviz", ezviz_list)
+    controls.add_routes(app, lambda r: vision(r).controls, cid_of, prefix="/api/cam")
     app.router.add_post("/api/storage", set_storage)
     app.router.add_post("/api/recordings/protection", set_recording_protection)
     app.router.add_post("/api/client-key", set_client_key)

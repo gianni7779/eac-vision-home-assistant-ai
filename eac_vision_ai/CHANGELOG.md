@@ -1,5 +1,11 @@
 # Novità
 
+## 0.2.7
+
+- **Comandi della telecamera anche nel pannello web.** Aprendo una telecamera dal pannello
+  EAC Vision di Home Assistant ci sono i tasti PTZ (frecce da tenere premute), Faretto, Sirena
+  e Impostazioni (tutte le opzioni EZVIZ/ONVIF: segui il movimento, luce di stato...).
+
 ## 0.2.6
 
 - **Comandi delle telecamere nelle app (EZVIZ e ONVIF tramite Home Assistant).** Se in
