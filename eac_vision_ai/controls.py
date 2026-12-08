@@ -488,13 +488,15 @@ class Controls:
                 Path(path).unlink(missing_ok=True)
 
 
-AUDIO_ZERO_DB = -90.5      # media sotto questa soglia = campioni tutti a zero (non un posto silenzioso)
-AUDIO_SILENT_CHECKS = 3    # tre misure di fila (circa 30 minuti) prima di intervenire
-AUDIO_FIX_EVERY = 12 * 3600
+AUDIO_ZERO_DB = -90.5      # picco sotto questa soglia = campioni tutti a zero
+# Le EZVIZ (es. H8c) azzerano l'audio quando c'è silenzio: un posto tranquillo di notte manda
+# zeri per ore. Si interviene solo se non arriva NESSUN suono per 8 ore di fila.
+AUDIO_DEAD_AFTER = 8 * 3600
+AUDIO_FIX_EVERY = 24 * 3600
 
 
 async def audio_level(c: "Controls", cid: str, seconds: int = 15) -> float | None:
-    """Volume medio (dB) della traccia audio dal vivo, None se la telecamera non ha audio."""
+    """Picco (dB) della traccia audio dal vivo, None se la telecamera non ha audio."""
     ffmpeg = os.environ.get("EAC_FFMPEG", "/usr/bin/ffmpeg")
     if not os.path.exists(ffmpeg):
         return None
@@ -508,28 +510,29 @@ async def audio_level(c: "Controls", cid: str, seconds: int = 15) -> float | Non
         proc.kill()
         await proc.wait()
         return None
-    m = re.search(r"mean_volume:\s*(-?[0-9.]+|-inf) dB", err.decode(errors="ignore"))
+    m = re.search(r"max_volume:\s*(-?[0-9.]+|-inf) dB", err.decode(errors="ignore"))
     if not m:
         return None
     return -91.0 if m.group(1) == "-inf" else float(m.group(1))
 
 
 async def audio_check(c: "Controls", cid: str) -> None:
-    g = c.audio_guard.setdefault(cid, {"silent": 0, "fixed_at": 0.0})
+    now = time.time()
+    g = c.audio_guard.setdefault(cid, {"heard": now, "fixed_at": 0.0})
     level = await audio_level(c, cid)
     g["level"] = level
     g["checked"] = time.strftime("%H:%M")
     if level is None:
-        g["silent"] = 0
+        g["heard"] = now
         g["state"] = "nessuna traccia audio"
         return
     if level > AUDIO_ZERO_DB:
-        g["silent"] = 0
+        g["heard"] = now
         g["state"] = "ok"
         return
-    g["silent"] += 1
-    g["state"] = "silenzio digitale %d/%d" % (g["silent"], AUDIO_SILENT_CHECKS)
-    if g["silent"] < AUDIO_SILENT_CHECKS or time.time() - g["fixed_at"] < AUDIO_FIX_EVERY:
+    quiet = now - g["heard"]
+    g["state"] = "silenzio da %d min" % (quiet // 60)
+    if quiet < AUDIO_DEAD_AFTER or now - g["fixed_at"] < AUDIO_FIX_EVERY:
         return
     await c.refresh_devices(force=True)
     done = []
@@ -546,7 +549,7 @@ async def audio_check(c: "Controls", cid: str) -> None:
         await c.call("button", "press", {"entity_id": reboot[0]})
         done.append("telecamera riavviata")
     g["fixed_at"] = time.time()
-    g["silent"] = 0
+    g["heard"] = time.time()
     g["state"] = ("riparata: " + ", ".join(done)) if done else "audio muto: nessun comando di riavvio in Home Assistant"
     g["fixed"] = time.strftime("%d/%m %H:%M")
     print("EAC Vision: audio muto su " + cid + " -> " + g["state"], flush=True)
@@ -564,7 +567,7 @@ async def audio_guard_loop(c: "Controls") -> None:
                     except asyncio.CancelledError:
                         raise
                     except Exception as exc:
-                        c.audio_guard.setdefault(cid, {"silent": 0, "fixed_at": 0.0})["state"] = "errore: " + str(exc)[:80]
+                        c.audio_guard.setdefault(cid, {"heard": time.time(), "fixed_at": 0.0})["state"] = "errore: " + str(exc)[:80]
                     await asyncio.sleep(3)
         except asyncio.CancelledError:
             raise

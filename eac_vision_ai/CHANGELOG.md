@@ -1,5 +1,10 @@
 # Novità
 
+## 0.2.11
+
+- Riparazione audio più prudente: le EZVIZ azzerano l'audio quando c'è silenzio, quindi la
+  telecamera viene riavviata solo se non arriva nessun suono per 8 ore di fila (max 1 volta al giorno).
+
 ## 0.2.10
 
 - **Audio riparato da solo.** Ogni 10 minuti il registratore ascolta ogni telecamera: se una manda
