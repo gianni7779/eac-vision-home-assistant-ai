@@ -1,5 +1,16 @@
 # Novità
 
+## 0.2.6
+
+- **Comandi delle telecamere nelle app (EZVIZ e ONVIF tramite Home Assistant).** Se in
+  Home Assistant c'è l'integrazione EZVIZ, le app mostrano i tasti Sirena, Faretto e PTZ
+  della telecamera. Ogni telecamera ha anche la pagina Impostazioni con tutti gli interruttori,
+  selettori e numeri di Home Assistant (segui il movimento, luce di stato, infrarossi, privacy,
+  modalità allarme...). Il dispositivo EZVIZ viene abbinato da solo (dispositivo, MAC, numero
+  di serie o nome); se serve si sceglie a mano nella scheda della telecamera.
+- **Parla.** Se la telecamera accetta l'audio di ritorno (ONVIF backchannel), le app
+  inviano il messaggio vocale registrato tenendo premuto il tasto.
+
 ## 0.2.5
 
 - **Fire TV: Sottotenda (EZVIZ "2560x1440") sempre dal vivo.** A volte il primo pezzo

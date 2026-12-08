@@ -1,0 +1,461 @@
+"""Comandi delle telecamere tramite Home Assistant (integrazioni EZVIZ e ONVIF).
+
+Per ogni telecamera ONVIF registrata l'app cerca in Home Assistant:
+- le entità dello stesso dispositivo ONVIF (interruttori, pulsanti, selettori);
+- il dispositivo EZVIZ della stessa telecamera (account EZVIZ collegato in HA), trovato
+  per dispositivo condiviso, MAC, numero di serie o nome, oppure scelto a mano nel pannello.
+
+Da queste entità nascono:
+- i tasti rapidi delle app: sirena (siren.*), faretto (light.* o interruttore "flashlight"),
+  PTZ (pulsanti ptz_up/down/left/right) e parla (canale audio di ritorno in go2rtc);
+- la pagina "Impostazioni" di ogni telecamera: tutti gli interruttori, selettori, numeri e
+  pulsanti di HA (segui il movimento, luce di stato, infrarossi, privacy, sensibilità...).
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+import re
+import tempfile
+import time
+from pathlib import Path
+from urllib.parse import quote
+
+import aiohttp
+from aiohttp import web
+
+SETTING_DOMAINS = ("switch", "light", "siren", "select", "number", "button")
+PTZ_DIRS = ("up", "down", "left", "right")
+FLASH_KEYS = {"flashlight", "light", "white_light", "floodlight", "spotlight", "alarm_light"}
+MAX_TALK_BYTES = 3 * 1024 * 1024
+WS_TIMEOUT = 15
+
+
+def _norm(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", (text or "").lower())
+
+
+def _mac(value: str) -> str:
+    v = re.sub(r"[^0-9a-f]", "", (value or "").lower())
+    return v if len(v) == 12 else ""
+
+
+class Controls:
+    def __init__(self, vision, ha_rest: str, ha_ws: str, go_api: str):
+        self.v = vision
+        self.ha_rest = ha_rest
+        self.ha_ws = ha_ws
+        self.go_api = go_api
+        self.devices: dict[str, dict] = {}
+        self.devices_at = 0.0
+        self._lock = asyncio.Lock()
+        self._ptz: dict[str, asyncio.Task] = {}
+        self._talk: dict[str, float] = {}
+        self._talk_cache: dict[str, tuple[float, str]] = {}
+
+    # ------------------------------------------------------------------ Home Assistant
+    async def refresh_devices(self, force: bool = False) -> None:
+        if not force and self.devices and time.monotonic() - self.devices_at < 60:
+            return
+        async with self._lock:
+            if not force and self.devices and time.monotonic() - self.devices_at < 60:
+                return
+            if not self.v.token or not self.v.session:
+                return
+            try:
+                async with self.v.session.ws_connect(self.ha_ws, heartbeat=20) as ws:
+                    if (await ws.receive_json(timeout=10)).get("type") != "auth_required":
+                        return
+                    await ws.send_json({"type": "auth", "access_token": self.v.token})
+                    if (await ws.receive_json(timeout=10)).get("type") != "auth_ok":
+                        return
+                    await ws.send_json({"id": 1, "type": "config/device_registry/list"})
+                    result = await ws.receive_json(timeout=WS_TIMEOUT)
+                if result.get("success") and isinstance(result.get("result"), list):
+                    self.devices = {d["id"]: d for d in result["result"] if isinstance(d, dict) and d.get("id")}
+                    self.devices_at = time.monotonic()
+            except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, TypeError):
+                pass
+
+    async def call(self, domain: str, service: str, data: dict) -> None:
+        if not self.v.token or not self.v.session:
+            raise web.HTTPBadGateway(text="Home Assistant non collegato")
+        try:
+            async with self.v.session.post(self.ha_rest + "/services/" + domain + "/" + service, json=data,
+                                           headers={"Authorization": "Bearer " + self.v.token}) as r:
+                if r.status >= 400:
+                    text = (await r.text())[:200]
+                    raise web.HTTPBadGateway(text="Home Assistant ha rifiutato il comando: " + (text or str(r.status)))
+        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+            raise web.HTTPBadGateway(text="Home Assistant non risponde") from exc
+
+    # ------------------------------------------------------------------ dispositivi della telecamera
+    def _camera_entry(self, cid: str) -> dict | None:
+        entity = self.v.config["cameras"].get(cid, {}).get("entity_id", "")
+        return next((e for e in self.v.registry if e.get("entity_id") == entity), None)
+
+    def ezviz_devices(self) -> list[dict]:
+        ids = {e.get("device_id") for e in self.v.registry if e.get("platform") == "ezviz" and e.get("device_id")}
+        out = []
+        for did in ids:
+            d = self.devices.get(did, {"id": did})
+            out.append({"id": did, "name": d.get("name_by_user") or d.get("name") or did,
+                        "model": d.get("model") or "", "serial": d.get("serial_number") or self._ezviz_serial(d)})
+        return sorted(out, key=lambda d: d["name"].lower())
+
+    @staticmethod
+    def _ezviz_serial(dev: dict) -> str:
+        for ident in dev.get("identifiers") or []:
+            if isinstance(ident, (list, tuple)) and len(ident) == 2 and ident[0] == "ezviz":
+                return str(ident[1])
+        return ""
+
+    def ezviz_device_for(self, cid: str) -> str:
+        cam = self.v.config["cameras"].get(cid, {})
+        manual = cam.get("ezviz_device", "")
+        ez = {d["id"] for d in self.ezviz_devices()}
+        if manual == "none":
+            return ""
+        if manual and manual in ez:
+            return manual
+        entry = self._camera_entry(cid)
+        if not entry or not ez:
+            return ""
+        did = entry.get("device_id", "")
+        if did in ez:
+            return did
+        dev = self.devices.get(did, {})
+        macs = {_mac(c[1]) for c in dev.get("connections") or [] if isinstance(c, (list, tuple)) and len(c) == 2}
+        macs.discard("")
+        onvif_texts = [str(dev.get("serial_number") or "")]
+        onvif_texts += [str(i[1]) for i in dev.get("identifiers") or [] if isinstance(i, (list, tuple)) and len(i) == 2]
+        onvif_blob = _norm(" ".join(onvif_texts))
+        names = {_norm(cam.get("name", "")), _norm(dev.get("name_by_user") or ""), _norm(dev.get("name") or "")}
+        names.discard("")
+        by_name = []
+        for eid in ez:
+            edev = self.devices.get(eid, {})
+            emacs = {_mac(c[1]) for c in edev.get("connections") or [] if isinstance(c, (list, tuple)) and len(c) == 2}
+            if macs & emacs:
+                return eid
+            serial = _norm(self._ezviz_serial(edev) or edev.get("serial_number") or "")
+            if len(serial) >= 6 and serial in onvif_blob:
+                return eid
+            enames = {_norm(edev.get("name_by_user") or ""), _norm(edev.get("name") or "")}
+            enames.discard("")
+            if names & enames:
+                by_name.append(eid)
+        if len(by_name) == 1:
+            return by_name[0]
+        # una sola telecamera ONVIF e un solo dispositivo EZVIZ: sono la stessa
+        if len(ez) == 1 and len(self.v.config["cameras"]) == 1:
+            return next(iter(ez))
+        return ""
+
+    def entities_for(self, cid: str) -> list[dict]:
+        """Entità comandabili della telecamera (ONVIF + EZVIZ), già filtrate."""
+        entry = self._camera_entry(cid)
+        devices = set()
+        if entry and entry.get("device_id"):
+            devices.add(entry["device_id"])
+        ez = self.ezviz_device_for(cid)
+        if ez:
+            devices.add(ez)
+        out = []
+        for e in self.v.registry:
+            entity = e.get("entity_id", "")
+            domain = entity.split(".", 1)[0]
+            if (e.get("device_id") not in devices or domain not in SETTING_DOMAINS
+                    or e.get("disabled_by") or e.get("hidden_by") or entity not in self.v.states):
+                continue
+            out.append(e)
+        return out
+
+    # ------------------------------------------------------------------ tasti rapidi
+    @staticmethod
+    def _key(e: dict) -> str:
+        tk = str(e.get("translation_key") or "")
+        if tk:
+            return tk
+        return str(e.get("entity_id", "")).split(".", 1)[-1]
+
+    def quick(self, cid: str) -> dict:
+        ents = self.entities_for(cid)
+        siren = next((e["entity_id"] for e in ents if e["entity_id"].startswith("siren.")), "")
+        light = next((e["entity_id"] for e in ents if e["entity_id"].startswith("light.")), "")
+        if not light:
+            light = next((e["entity_id"] for e in ents if e["entity_id"].startswith("switch.")
+                          and (self._key(e) in FLASH_KEYS or self._key(e).endswith("flashlight")
+                               or e["entity_id"].endswith("_flashlight") or e["entity_id"].endswith("_floodlight"))), "")
+        ptz = {}
+        for e in ents:
+            if not e["entity_id"].startswith("button."):
+                continue
+            key = self._key(e)
+            for d in PTZ_DIRS:
+                if key == "ptz_" + d or e["entity_id"].endswith("_ptz_" + d) or key.endswith("ptz_" + d):
+                    ptz.setdefault(d, e["entity_id"])
+        return {"siren": siren, "light": light, "ptz": ptz if len(ptz) == 4 else {}}
+
+    def camera_flags(self, cid: str) -> dict:
+        q = self.quick(cid)
+        return {"ezPtz": bool(q["ptz"]), "ezSiren": bool(q["siren"]), "ezLight": bool(q["light"]),
+                "talk": self.talk_codec(cid) != "", "settings": bool(self.entities_for(cid))}
+
+    def quick_state(self, cid: str) -> dict:
+        q = self.quick(cid)
+        st = self.v.states
+        return {"ptz": bool(q["ptz"]), "siren": bool(q["siren"]), "light": bool(q["light"]),
+                "sirenOn": st.get(q["siren"], {}).get("state") == "on" if q["siren"] else False,
+                "lightOn": st.get(q["light"], {}).get("state") == "on" if q["light"] else False,
+                "talk": self.talk_codec(cid) != "",
+                "ezviz": self.ezviz_device_for(cid) != ""}
+
+    async def ptz(self, cid: str, direction: str, action: str) -> None:
+        q = self.quick(cid)
+        button = q["ptz"].get(direction)
+        if not button:
+            raise web.HTTPNotFound(text="PTZ non disponibile per questa telecamera")
+        old = self._ptz.pop(cid, None)
+        if old:
+            old.cancel()
+        if action != "start":
+            return
+        await self.call("button", "press", {"entity_id": button})
+
+        async def repeat():
+            try:
+                for _ in range(15):          # tenendo premuto continua a muovere (max ~20 s)
+                    await asyncio.sleep(1.3)
+                    await self.call("button", "press", {"entity_id": button})
+            except (asyncio.CancelledError, web.HTTPException):
+                pass
+        self._ptz[cid] = asyncio.create_task(repeat())
+
+    async def siren(self, cid: str, on: bool) -> None:
+        entity = self.quick(cid)["siren"]
+        if not entity:
+            raise web.HTTPNotFound(text="Sirena non disponibile per questa telecamera")
+        await self.call("siren", "turn_on" if on else "turn_off", {"entity_id": entity})
+
+    async def light(self, cid: str, on: bool) -> None:
+        entity = self.quick(cid)["light"]
+        if not entity:
+            raise web.HTTPNotFound(text="Faretto non disponibile per questa telecamera")
+        await self.call(entity.split(".", 1)[0], "turn_on" if on else "turn_off", {"entity_id": entity})
+
+    # ------------------------------------------------------------------ impostazioni della telecamera
+    def settings(self, cid: str) -> list[dict]:
+        quick = self.quick(cid)
+        hide = set(quick["ptz"].values())
+        out = []
+        for e in self.entities_for(cid):
+            entity = e["entity_id"]
+            if entity in hide:
+                continue
+            state = self.v.states.get(entity, {})
+            attrs = state.get("attributes", {}) or {}
+            domain = entity.split(".", 1)[0]
+            name = e.get("name") or attrs.get("friendly_name") or e.get("original_name") or entity
+            dev = self.devices.get(e.get("device_id", ""), {})
+            dname = dev.get("name_by_user") or dev.get("name") or ""
+            if dname and name.lower().startswith(dname.lower() + " "):
+                name = name[len(dname) + 1:]
+            item = {"entity": entity, "kind": domain, "name": name[:1].upper() + name[1:],
+                    "state": state.get("state", ""), "group": "EZVIZ" if e.get("platform") == "ezviz" else "ONVIF",
+                    "category": e.get("entity_category") or "",
+                    "available": state.get("state") not in ("unavailable", "unknown") or domain == "button"}
+            if domain == "select":
+                item["options"] = [str(o) for o in attrs.get("options", []) if isinstance(o, (str, int, float))]
+            elif domain == "number":
+                for k in ("min", "max", "step"):
+                    try:
+                        item[k] = float(attrs.get(k))
+                    except (TypeError, ValueError):
+                        pass
+                item["unit"] = attrs.get("unit_of_measurement") or ""
+            elif domain == "light":
+                try:
+                    item["brightness"] = round(int(attrs.get("brightness") or 0) * 100 / 255)
+                except (TypeError, ValueError):
+                    item["brightness"] = 0
+                modes = attrs.get("supported_color_modes") or []
+                item["dimmable"] = any(m != "onoff" for m in modes)
+            out.append(item)
+        order = {"siren": 0, "light": 1, "switch": 2, "select": 3, "number": 4, "button": 5}
+        out.sort(key=lambda i: (i["category"] == "diagnostic", order.get(i["kind"], 9), i["name"].lower()))
+        return out
+
+    async def set_setting(self, cid: str, entity: str, value: str) -> None:
+        if not any(e["entity_id"] == entity for e in self.entities_for(cid)):
+            raise web.HTTPNotFound(text="Impostazione non trovata per questa telecamera")
+        domain = entity.split(".", 1)[0]
+        data = {"entity_id": entity}
+        if domain in ("switch", "siren"):
+            await self.call(domain, "turn_on" if value in ("1", "on", "true") else "turn_off", data)
+        elif domain == "light":
+            if value in ("0", "off", "false"):
+                await self.call("light", "turn_off", data)
+            else:
+                if value not in ("1", "on", "true"):
+                    try:
+                        data["brightness_pct"] = max(1, min(100, int(float(value))))
+                    except ValueError:
+                        raise web.HTTPBadRequest(text="Luminosità non valida")
+                await self.call("light", "turn_on", data)
+        elif domain == "select":
+            await self.call("select", "select_option", dict(data, option=value))
+        elif domain == "number":
+            try:
+                await self.call("number", "set_value", dict(data, value=float(value)))
+            except ValueError:
+                raise web.HTTPBadRequest(text="Valore non valido")
+        elif domain == "button":
+            await self.call("button", "press", data)
+        else:
+            raise web.HTTPBadRequest(text="Impostazione non modificabile")
+        # aggiorna subito lo stato visto dalle app
+        await asyncio.sleep(0.6)
+        try:
+            async with self.v.session.get(self.ha_rest + "/states/" + quote(entity, safe=""),
+                                          headers={"Authorization": "Bearer " + self.v.token}) as r:
+                if r.status == 200:
+                    self.v.states[entity] = await r.json()
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
+            pass
+
+    # ------------------------------------------------------------------ parla (audio verso la telecamera)
+    def talk_codec(self, cid: str) -> str:
+        hit = self._talk_cache.get(cid)
+        return hit[1] if hit else ""
+
+    async def probe_talk(self, cid: str) -> str:
+        """Codec del canale audio di ritorno (backchannel) annunciato dalla telecamera in go2rtc."""
+        hit = self._talk_cache.get(cid)
+        if hit and time.monotonic() - hit[0] < 120:
+            return hit[1]
+        codec = ""
+        try:
+            assert self.v.session
+            async with self.v.session.get(self.go_api + "/api/streams", params={"src": cid}) as r:
+                info = await r.json(content_type=None) if r.status == 200 else {}
+            for prod in (info or {}).get("producers") or []:
+                for media in prod.get("medias") or []:
+                    m = str(media).lower()
+                    if m.startswith("audio") and "sendonly" in m:
+                        codec = ("pcmu" if "pcmu" in m else "opus" if "opus" in m else
+                                 "aac" if ("mpeg4-generic" in m or "aac" in m) else "pcma")
+                        break
+                if codec:
+                    break
+        except Exception:
+            codec = hit[1] if hit else ""
+        self._talk_cache[cid] = (time.monotonic(), codec)
+        return codec
+
+    async def probe_all(self, cids) -> None:
+        for cid in cids:
+            await self.probe_talk(cid)
+
+    async def talk(self, cid: str, request: web.Request) -> None:
+        codec = await self.probe_talk(cid)
+        if not codec:
+            raise web.HTTPNotFound(text="Questa telecamera non accetta l'audio dall'app (manca il canale audio di ritorno)")
+        if time.monotonic() - self._talk.get(cid, 0) < 1:
+            raise web.HTTPTooManyRequests(text="Attendi un momento")
+        self._talk[cid] = time.monotonic()
+        ext = {"audio/wav": ".wav", "audio/x-wav": ".wav", "audio/mpeg": ".mp3"}.get(request.content_type, ".m4a")
+        fd, path = tempfile.mkstemp(prefix="eac-talk-", suffix=ext)
+        size = 0
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                while True:
+                    chunk = await request.content.read(65536)
+                    if not chunk:
+                        break
+                    size += len(chunk)
+                    if size > MAX_TALK_BYTES:
+                        raise web.HTTPRequestEntityTooLarge(max_size=MAX_TALK_BYTES, actual_size=size)
+                    fh.write(chunk)
+            if size < 200:
+                raise web.HTTPBadRequest(text="Messaggio vocale vuoto")
+            src = "ffmpeg:" + path + "#input=file#audio=" + codec
+            assert self.v.session
+            async with self.v.session.post(self.go_api + "/api/streams", params={"dst": cid, "src": src}) as r:
+                if r.status >= 400:
+                    raise web.HTTPBadGateway(text="La telecamera non ha accettato l'audio")
+            # go2rtc legge il file mentre lo invia: lo cancelliamo dopo la riproduzione
+            asyncio.get_running_loop().call_later(90, lambda: Path(path).unlink(missing_ok=True))
+            path = ""
+        finally:
+            if path:
+                Path(path).unlink(missing_ok=True)
+
+
+def add_routes(app: web.Application, controls_of, cid_of) -> None:
+    """Rotte LAN (con chiave) per le app EAC Vision."""
+
+    async def quick(request):
+        cid = cid_of(request)
+        c = controls_of(request)
+        await c.refresh_devices()
+        await c.probe_talk(cid)
+        return web.json_response(c.quick_state(cid))
+
+    async def ptz(request):
+        cid = cid_of(request)
+        c = controls_of(request)
+        await c.refresh_devices()
+        d = request.query.get("dir", "")
+        a = request.query.get("action", "start")
+        if d not in PTZ_DIRS or a not in ("start", "stop"):
+            raise web.HTTPBadRequest(text="Direzione non valida")
+        await c.ptz(cid, d, a)
+        return web.json_response({"ok": True})
+
+    async def siren(request):
+        cid = cid_of(request)
+        c = controls_of(request)
+        await c.refresh_devices()
+        await c.siren(cid, request.query.get("on", "1") in ("1", "true", "on"))
+        return web.json_response({"ok": True})
+
+    async def light(request):
+        cid = cid_of(request)
+        c = controls_of(request)
+        await c.refresh_devices()
+        await c.light(cid, request.query.get("on", "1") in ("1", "true", "on"))
+        return web.json_response({"ok": True})
+
+    async def settings(request):
+        cid = cid_of(request)
+        c = controls_of(request)
+        await c.refresh_devices()
+        if request.method == "POST":
+            entity = request.query.get("entity", "")
+            value = request.query.get("value", "")
+            if not entity:
+                try:
+                    body = await request.json()
+                    entity, value = str(body.get("entity", "")), str(body.get("value", ""))
+                except Exception:
+                    raise web.HTTPBadRequest(text="Richiesta non valida")
+            await c.set_setting(cid, entity, value)
+        await c.probe_talk(cid)
+        return web.json_response({"cam": cid, "quick": c.quick_state(cid), "items": c.settings(cid)})
+
+    async def talk(request):
+        cid = cid_of(request)
+        await controls_of(request).talk(cid, request)
+        return web.json_response({"ok": True})
+
+    app.router.add_get("/eacnvr/controls", quick)
+    app.router.add_get("/eacnvr/ptz", ptz)
+    app.router.add_post("/eacnvr/ptz", ptz)
+    app.router.add_get("/eacnvr/siren", siren)
+    app.router.add_post("/eacnvr/siren", siren)
+    app.router.add_get("/eacnvr/light", light)
+    app.router.add_post("/eacnvr/light", light)
+    app.router.add_get("/eacnvr/camsettings", settings)
+    app.router.add_post("/eacnvr/camsettings", settings)
+    app.router.add_post("/eacnvr/talk", talk)

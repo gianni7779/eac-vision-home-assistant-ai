@@ -345,12 +345,25 @@ function openCamera(cam) {
   selectedCam=cam;$('dialog-title').textContent=cam.name;$('dialog-entity').textContent=cam.entity_id;
   $('cam-name').value=cam.name;$('cam-mode').value=cam.mode;
   $('cam-selected').checked=cam.selected;
+  loadEzvizChoice(cam);
   $('source-hint').textContent=cam.has_source?'Il profilo video arriva dall’integrazione ONVIF di Home Assistant.':'Flusso non disponibile: controlla la telecamera nell’integrazione ONVIF di Home Assistant.';
   $('camera-dialog').showModal();
 }
+async function loadEzvizChoice(cam){
+  const sel=$('cam-ezviz'),hint=$('cam-ezviz-hint');
+  sel.length=2;sel.value='';hint.textContent='Ricerca dei dispositivi EZVIZ di Home Assistant…';
+  try{const d=await request('api/ezviz');
+    for(const dev of d.devices){const o=document.createElement('option');o.value=dev.id;o.textContent=dev.name+(dev.model?' · '+dev.model:'')+(dev.serial?' · '+dev.serial:'');sel.appendChild(o)}
+    const c=d.cameras[cam.id]||{};sel.value=c.choice||'';
+    const dev=d.devices.find(x=>x.id===c.device);
+    const parts=[c.siren&&'sirena',c.light&&'faretto',c.ptz&&'PTZ',c.talk&&'parla'].filter(Boolean);
+    hint.textContent=!d.devices.length?'Nessun account EZVIZ in Home Assistant: aggiungi l’integrazione EZVIZ per sirena, faretto e PTZ nelle app.':
+      (dev?'Collegata a '+dev.name+'. ':'Nessun dispositivo EZVIZ abbinato. ')+(parts.length?'Tasti nelle app: '+parts.join(', ')+'. ':'')+(c.settings?c.settings+' impostazioni disponibili nelle app.':'');
+  }catch(error){hint.textContent=error.message}
+}
 async function saveCamera(event) {
   event.preventDefault();if(!selectedCam)return;
-  const body={name:$('cam-name').value,mode:$('cam-mode').value,selected:$('cam-selected').checked};
+  const body={name:$('cam-name').value,mode:$('cam-mode').value,selected:$('cam-selected').checked,ezviz_device:$('cam-ezviz').value};
   try{await request('api/cameras/'+encodeURIComponent(selectedCam.id),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});$('camera-dialog').close();toast('Telecamera salvata');await update()}catch(error){toast(error.message)}
 }
 async function saveStorage(event) {
