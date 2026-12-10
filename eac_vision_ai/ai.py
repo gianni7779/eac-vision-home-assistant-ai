@@ -284,6 +284,8 @@ def parked(memory: dict, label: str, box: list[float]) -> bool:
 
 
 class VisionAI:
+    reconcile_interval = 5
+
     def __init__(self, vision):
         self.vision = vision
         self.config_path = core.DATA / "ai.json"
@@ -317,6 +319,7 @@ class VisionAI:
         self.stats_changed = 0.0
         self.second_looks = 0
         self.hw_ok: dict[str, bool] = {}
+        self.was_offline: set[str] = set()
         self._load_recent()
 
     def cam_config(self, cid: str) -> dict:
@@ -353,19 +356,37 @@ class VisionAI:
         await asyncio.gather(*self.tasks, *self.watchers.values(), return_exceptions=True)
         self.watchers.clear()
 
+    def online(self) -> dict[str, bool | None]:
+        """Stato delle telecamere visto dal registratore (False = staccata, None = non registrata)."""
+        return {cid: self.vision.camera_online(cid, cam) for cid, cam in self.vision.configured()}
+
     async def reconcile(self):
         while True:
             if self.low_relay is not self.vision.relay:
                 self.low_relay = self.vision.relay
                 self.low_streams.clear()
                 self.low_retry_at.clear()
+            online = self.online()
             for cid in list(self.low_streams):
-                if cid in self.vision.record_errors:
+                # per una telecamera staccata il profilo leggero è giusto: torna da solo quando si ricollega
+                if cid in self.vision.record_errors and online.get(cid) is not False:
                     self.low_streams.pop(cid, None)
                     self.low_retry_at[cid] = time.monotonic() + 3600
+            for cid, state in online.items():
+                if state is not True:
+                    self.was_offline.add(cid)
+                elif cid in self.was_offline:
+                    # tornata online: si riparte puliti (decoder GPU e profilo leggero da riprovare subito)
+                    self.was_offline.discard(cid)
+                    self.low_retry_at.pop(cid, None)
+                    self.hw_ok.pop(cid, None)
+                    if self.runtime.get(cid):
+                        self.runtime[cid]["error"] = ""
             enough_memory = (core.memory_available_mb() or 9999) >= 768
             ready = self.config["enabled"] and self.detector and self.vision.relay and self.vision.relay.returncode is None and enough_memory
-            wanted = [cid for cid, _ in self.vision.configured() if self.cam_config(cid)["detect"]][:int(self.config["max_cameras"])] if ready else []
+            # una telecamera staccata non apre né occupa un posto tra le telecamere analizzate
+            wanted = [cid for cid, _ in self.vision.configured()
+                      if self.cam_config(cid)["detect"] and online.get(cid) is not False][:int(self.config["max_cameras"])] if ready else []
             for cid in list(self.watchers):
                 selected = self.low_streams.get(cid, cid)
                 if cid not in wanted or self.watchers[cid].done() or self.watch_inputs.get(cid) != selected:
@@ -375,6 +396,9 @@ class VisionAI:
                     self.watchers.pop(cid, None)
                     self.watch_inputs.pop(cid, None)
                     self.pending.pop(cid, None)
+                    if online.get(cid) is False and self.runtime.get(cid, {}).get("error"):
+                        self.runtime[cid]["error"] = ""
+                        self.changed()
             for cid in wanted:
                 if cid not in self.watchers:
                     selected = self.low_streams.get(cid, cid)
@@ -384,7 +408,7 @@ class VisionAI:
                 self.status_text = "AI sospesa: meno di 768 MB liberi"
             elif self.detector and self.status_text.startswith("AI sospesa"):
                 self.status_text = "AI attiva: " + self.detector.device
-            await asyncio.sleep(5)
+            await asyncio.sleep(self.reconcile_interval)
 
     async def optimize_sources(self) -> None:
         """Try a camera's smaller ONVIF profile without touching live or H24 recording."""
@@ -392,7 +416,8 @@ class VisionAI:
             relay = self.vision.relay
             if (self.config["enabled"] and self.detector and self.vision.session and relay
                     and relay.returncode is None):
-                ids = [cid for cid, _ in self.vision.configured() if self.cam_config(cid)["detect"]]
+                ids = [cid for cid, cam in self.vision.configured()
+                       if self.cam_config(cid)["detect"] and self.vision.camera_online(cid, cam) is not False]
                 for cid in ids[:int(self.config["max_cameras"])]:
                     if cid in self.low_streams or time.monotonic() < self.low_retry_at.get(cid, 0):
                         continue
@@ -885,14 +910,16 @@ class VisionAI:
 
     def state(self) -> dict:
         cams = {}
-        enabled_cams = [cid for cid, _ in self.vision.configured() if self.cam_config(cid)["detect"]]
+        online = self.online()
+        enabled_cams = [cid for cid, _ in self.vision.configured()
+                        if self.cam_config(cid)["detect"] and online.get(cid) is not False]
         admitted = set(enabled_cams[:int(self.config["max_cameras"])])
         now = int(time.time() * 1000)
         for cid, cam in self.vision.configured():
             cfg = self.cam_config(cid)
             runtime = self.runtime.get(cid, {})
             cams[cid] = {"name": cam["name"], "detect": cfg["detect"], "sensitivity": cfg["sensitivity"],
-                         "idle_interval_ms": cfg["idle_interval_ms"],
+                         "idle_interval_ms": cfg["idle_interval_ms"], "online": online.get(cid),
                          "labels": {label: cfg[label] for label in LABELS}, "watching": runtime.get("watching", False),
                          "error": runtime.get("error", ""), "motion": runtime.get("motion", False),
                          "source": "Profilo ONVIF leggero" if cid in self.low_streams else "Profilo principale",
@@ -909,6 +936,7 @@ class VisionAI:
                 "status": self.status_text, "device": self.detector.device if self.detector else "",
                 "ms": round(self.avg_ms, 1), "inferences": self.inferences, "second_looks": self.second_looks,
                 "max_cameras": self.config["max_cameras"], "latency": int(self.vision.config.get("latency", 0) or 0),
+                "latency_needed": self.vision.manual_latency_in_use(),
                 "cams": cams}
 
     async def wait_state(self, rev: int, seconds: int) -> dict:

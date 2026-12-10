@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, os.environ.get("EAC_AI_APP_DIR", str(Path(__file__).resolve().parents[1] / "eac_vision_ai")))
-from mp4_compat import Mp4Compatibility, Mp4Conversion, _boxes, _moov, broken_timeline  # noqa: E402
+from mp4_compat import Mp4Compatibility, Mp4Conversion, _boxes, _moov, arrival_clock_file, broken_timeline  # noqa: E402
 
 
 def movie_duration(path: Path) -> float:
@@ -84,6 +84,8 @@ async def main():
         assert broken_timeline(good) is None
         assert movie_duration(broken) > 600
         assert broken_timeline(broken) is not None
+        # recorded before the arrival clock: the timeline keeps the manual latency correction for it
+        assert not arrival_clock_file(broken)
         compatibility = Mp4Compatibility(root, ffmpeg)
         assert await compatibility.compatible_path(good) == good
         repaired = await compatibility.compatible_path(broken)

@@ -9,16 +9,20 @@ Repository separato per installare **EAC Vision AI Home Assistant** dallo Store 
 1. In Home Assistant apri **Impostazioni → App → Store → ⋮ → Repository**.
 2. Aggiungi `https://github.com/gianni7779/eac-vision-home-assistant-ai`.
 3. Installa **EAC Vision AI Home Assistant** e avviala.
-   Se è già installata, aggiorna il repository dallo Store e poi l'app alla versione **0.2.13**.
+   Se è già installata, aggiorna il repository dallo Store e poi l'app alla versione **0.2.14**.
 4. Aggiungi prima le camere all'integrazione **ONVIF** di Home Assistant; EAC Vision le importerà automaticamente.
 5. Monta disco o NAS sotto `/media`, apri la dashboard e imposta la cartella dell'archivio.
-6. Dopo l'aggiornamento, imposta **Latenza camere** in Impostazioni → Rilevamento AI se l'orario
-   delle registrazioni nelle app risulta in avanti rispetto all'orologio a schermo delle telecamere
-   (di solito 5–15 secondi con le camere Wi-Fi): le app mostreranno l'orario vero dei fotogrammi
-   e gli eventi si apriranno nel punto giusto.
+6. Le registrazioni nuove hanno l'orario giusto da sole. Solo se sul disco restano registrazioni fatte
+   fino al 10 dicembre 2026 (versioni fino alla 0.2.11) con l'orario in avanti rispetto all'orologio a
+   schermo delle telecamere, imposta **Correzione orario registrazioni vecchie** in Impostazioni →
+   Rilevamento AI (di solito 5–15 secondi con le camere Wi-Fi): le app mostreranno l'orario vero di
+   quei fotogrammi e gli eventi si apriranno nel punto giusto. L'impostazione sparisce da sola quando
+   quelle registrazioni vengono cancellate.
 
 ## Funzioni
 
+- Una telecamera staccata (spenta o senza rete) appare come **Telecamera offline** nelle app collegate (iPhone, Android, Fire TV, PC, TV) al posto di un errore, e l'AI la salta finché non torna.
+- Audio e video delle registrazioni seguono il ritmo regolare con cui la telecamera riprende, anche se consegna i pacchetti a gruppi e in ritardo: niente video che trema e niente audio fuori tempo.
 - Dashboard delle camere selezionate, con fotogramma completo, vista singola, audio compatibile e schermo intero. Nella vista Telecamere premi **Sposta** per riordinare: tocca una camera e poi la nuova posizione, oppure trascinala su PC. Premi **Fine** quando hai terminato. L'ordine resta salvato e viene condiviso con le app collegate.
 - Live condiviso tramite go2rtc e registrazione continua H24 senza ricodificare il video. Se il profilo ONVIF della telecamera fornisce audio, viene incluso nei nuovi file MP4 in AAC; le impostazioni mostrano se l'ultima registrazione contiene la traccia audio. Timeline giornaliera con anteprima video, audio, velocità 0,5×–4×, zoom e picchi del volume audio nei tratti registrati. I picchi sono rosa, distinti dagli eventi persona arancioni. I segmenti si chiudono ogni circa 30 secondi; la durata esatta dipende dai fotogrammi chiave della telecamera. Il collegamento dagli eventi aspetta il segmento corretto e lo apre automaticamente. I file H.265 marcati `hev1` vengono preparati come `hvc1` su richiesta per iPhone, senza ricodificare il video.
 - I segmenti con timestamp RTSP saltati vengono riparati su richiesta in una cache separata, preservando gli MP4 originali e il video codificato. La riparazione vale anche per le registrazioni già salvate.

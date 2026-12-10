@@ -17,7 +17,8 @@ from urllib.parse import quote, urlencode, urlsplit
 
 import aiohttp
 from noise import NoiseIndex
-from mp4_compat import Mp4Compatibility, Mp4Conversion, recorded_audio_samples
+from mp4_compat import (AUDIO_TIMING, VIDEO_TIMING, Mp4Compatibility, Mp4Conversion, arrival_clock_file,
+                        recorded_audio_samples)
 
 DATA = Path(os.environ.get("EAC_DATA", "/data"))
 MEDIA = Path(os.environ.get("EAC_MEDIA", "/media"))
@@ -30,7 +31,10 @@ GO_API = "http://127.0.0.1:11984"
 GO_RTSP = "rtsp://127.0.0.1:18554"
 MAX_CAMERAS = 16
 APP_NAME = "EAC Vision AI Home Assistant"
-APP_VERSION = "0.2.13"
+APP_VERSION = "0.2.14"
+# Con l'orologio di arrivo un fotogramma viene registrato uno o due secondi dopo essere stato ripreso
+# (il nome del file è il secondo in cui si apre il segmento).
+ARRIVAL_LATENCY = 1
 FILE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}\.mp4$")
 
 
@@ -136,8 +140,10 @@ class Vision:
         self.config.setdefault("max_gb", 0)
         self.config.setdefault("protected_recordings", {})
         # Latenza delle telecamere (secondi): i nomi dei file segnano quando ffmpeg apre il segmento,
-        # ma i fotogrammi dentro arrivano in ritardo di quanto la telecamera impiega a inviare il video.
+        # ma i fotogrammi dentro arrivano in ritardo. Fino alla 0.2.11 il ritardo dipendeva dai tempi
+        # della telecamera (da 0 a 11 s, diverso per camera e per giorno) e si corregge a mano qui.
         # Le app mostrano l'orario vero dei fotogrammi sottraendolo dall'inizio di ogni segmento.
+        # Dalla 0.2.12 i tempi vengono dall'orologio del registratore e l'orario è giusto da solo.
         self.config.setdefault("latency", 0)
         if self.config.get("record_policy") != "h24":
             for cam in self.config["cameras"].values():
@@ -174,6 +180,18 @@ class Vision:
         self.record_time: dict[str, int] = {}
         self.record_errors: dict[str, str] = {}
         self.retry_at: dict[str, float] = {}
+        # "Online" di una telecamera = il registratore riceve davvero i suoi fotogrammi. Il processo di
+        # registrazione viene riavviato ogni 20 s anche con la telecamera staccata, quindi "processo attivo"
+        # da solo non basta: lo stato oscillerebbe.
+        self.recorder_started: dict[str, float] = {}
+        self.frames_at: dict[str, float] = {}        # ultimo fotogramma ricevuto (orologio interno)
+        self.failed_cameras: set[str] = set()        # registrazione caduta senza mai ricevere fotogrammi
+        # prima registrazione fatta con l'orologio di arrivo, per telecamera (vedi arrival_clock_start)
+        self.arrival_clock_since: dict[str, float] = {}
+        self.arrival_clock_files: dict[str, int] = {}
+        # finché ci sono registrazioni di prima, la correzione dell'orario a mano serve ancora
+        self.manual_latency_checked_at = 0.0
+        self.manual_latency_needed = True
         self.relay_retry_at = 0.0
         self.last_loop_error = ""
         self.motion_until: dict[str, float] = {}
@@ -508,7 +526,9 @@ class Vision:
             args += ["-rtsp_transport", "tcp", "-use_wallclock_as_timestamps", "1",
                      "-i", GO_RTSP + "/" + audio_source + "?audio"]
         args += ["-map", "0:v:0", "-map", "1:a:0" if audio_source else "0:a:0?",
-                "-c:v", "copy", "-c:a", "aac", "-b:a", "48k", "-ac", "1",
+                 # ritmo regolare dei fotogrammi e dell'audio, sempre seguendo l'orologio di arrivo
+                 "-bsf:v", VIDEO_TIMING, "-bsf:a", AUDIO_TIMING,
+                 "-c:v", "copy", "-c:a", "aac", "-b:a", "48k", "-ac", "1",
                 "-f", "segment", "-segment_time", "30",
                 "-segment_format_options", "movflags=+faststart:use_editlist=0",
                 "-segment_atclocktime", "1", "-reset_timestamps", "1", "-strftime", "1",
@@ -520,6 +540,7 @@ class Vision:
             if audio_source:
                 self.recorder_audio_started[cid] = time.monotonic()
             self._audio_cache.pop(cid, None)
+            self.recorder_started[cid] = time.monotonic()
             self.record_progress[cid] = time.monotonic()
             self.record_time[cid] = -1
             self.progress_tasks[cid] = asyncio.create_task(self.watch_progress(cid, self.recorders[cid]))
@@ -541,9 +562,32 @@ class Vision:
                 if position > self.record_time.get(cid, -1):
                     self.record_time[cid] = position
                     self.record_progress[cid] = time.monotonic()
+                    self.frames_at[cid] = time.monotonic()
+                    self.failed_cameras.discard(cid)
                     self.record_errors.pop(cid, None)
         except (OSError, asyncio.CancelledError):
             return
+
+    def recording_wanted(self, cid: str, cam: dict) -> bool:
+        """True quando il registratore dovrebbe registrare questa telecamera adesso."""
+        return bool(self.storage_root(require_space=False)) and not self.memory_paused \
+            and self.relay is not None and self.relay.returncode is None \
+            and (cam.get("mode") == "continuous" or (cam.get("mode") == "motion" and self.motion_active(cid, cam)))
+
+    def camera_online(self, cid: str, cam: dict) -> bool | None:
+        """La telecamera sta mandando video adesso. None = il registratore non la sta guardando
+        (registrazione spenta, attesa del movimento, disco o motore video assente)."""
+        if not self.recording_wanted(cid, cam):
+            return None
+        proc = self.recorders.get(cid)
+        if proc is None or proc.returncode is not None:
+            return False
+        now = time.monotonic()
+        if cid in self.frames_at:
+            # fotogrammi arrivati di recente: la caduta di un processo non lo fa oscillare
+            return now - self.frames_at[cid] < 20
+        # Prima volta dopo l'avvio: si aspetta fino a 30 s il primo fotogramma, poi basta
+        return cid not in self.failed_cameras and now - self.recorder_started.get(cid, now) < 30
 
     async def stop_recorder(self, cid: str) -> None:
         proc = self.recorders.pop(cid, None)
@@ -592,10 +636,14 @@ class Vision:
                         await self.stop_recorder(cid)
                         self.record_errors[cid] = "Stream interrotto: nuovo tentativo"
                         self.retry_at[cid] = time.monotonic() + 20
+                        if self.frames_at.get(cid, 0) < self.recorder_started.get(cid, 0):
+                            self.failed_cameras.add(cid)
                     elif cid in allowed and time.monotonic() - self.record_progress.get(cid, 0) > 45:
                         await self.stop_recorder(cid)
                         self.record_errors[cid] = "Stream bloccato: nuovo tentativo"
                         self.retry_at[cid] = time.monotonic() + 15
+                        if self.frames_at.get(cid, 0) < self.recorder_started.get(cid, 0):
+                            self.failed_cameras.add(cid)
                         print("EAC Vision: riavvio registrazione bloccata " + cid, flush=True)
                     elif cid not in allowed:
                         await self.stop_recorder(cid)
@@ -645,9 +693,48 @@ class Vision:
             files = files[:-1]
         return [path for path in files if not day or path.name.startswith(day)]
 
+    def arrival_clock_start(self, cid: str) -> float:
+        """Orario del primo file registrato con l'orologio di arrivo (dalla 0.2.12). Da lì in poi i
+        fotogrammi arrivano uno o due secondi dopo essere stati ripresi, sempre: la correzione è fissa.
+        Si cerca una volta sola per telecamera (i file sono in ordine di tempo: basta una ricerca binaria)."""
+        since = self.arrival_clock_since.get(cid)
+        if since is not None and since != float("inf"):
+            return since
+        files = self.completed_recording_files(cid)   # il file ancora aperto non ha ancora l'indice MP4
+        if since is None or self.arrival_clock_files.get(cid) != len(files):
+            since = float("inf")
+            if files and arrival_clock_file(files[-1]):
+                low, high = 0, len(files) - 1
+                while low < high:
+                    middle = (low + high) // 2
+                    if arrival_clock_file(files[middle]):
+                        high = middle
+                    else:
+                        low = middle + 1
+                since = datetime.strptime(files[low].stem, "%Y-%m-%d_%H-%M-%S").timestamp()
+            self.arrival_clock_since[cid] = since
+            self.arrival_clock_files[cid] = len(files)
+        return since
+
+    def recorded_latency(self, cid: str, start: float) -> int:
+        """Secondi tra il momento in cui la telecamera riprende un fotogramma e l'orario del file che lo contiene."""
+        if start >= self.arrival_clock_start(cid):
+            return ARRIVAL_LATENCY
+        return int(self.config.get("latency", 0) or 0)
+
+    def manual_latency_in_use(self) -> bool:
+        """True finché sul disco resta una registrazione precedente all'orologio di arrivo: solo per quella
+        l'orario si corregge con il valore scelto a mano. Lo si ricontrolla un minuto sì e uno no."""
+        now = time.monotonic()
+        if now >= self.manual_latency_checked_at:
+            self.manual_latency_checked_at = now + 60
+            lists = [self.completed_recording_files(cid) for cid in self.config["cameras"]]
+            if any(lists):   # con il disco staccato non si trovano file: lo stato non cambia
+                self.manual_latency_needed = any(not arrival_clock_file(files[0]) for files in lists if files)
+        return self.manual_latency_needed
+
     def segments(self, cid: str, day: str = "") -> list[dict]:
         files = self.completed_recording_files(cid, day)
-        latency = int(self.config.get("latency", 0) or 0)
         result = []
         for idx, path in enumerate(files):
             try:
@@ -659,7 +746,7 @@ class Vision:
                     elapsed = path.stat().st_mtime - start
                 dur = max(1, min(600, elapsed))
                 # l'orario mostrato alle app = quando la telecamera ha visto quei fotogrammi
-                start -= latency
+                start -= self.recorded_latency(cid, start)
                 result.append({"start": start, "dur": dur, "name": path.name,
                                "url": "/eacnvr/file?cam=" + cid + "&name=" + path.name, "live": False})
             except (OSError, ValueError):
@@ -739,6 +826,7 @@ class Vision:
                 "has_source": cid in self.sources, "mode": cam.get("mode", "off"),
                 "motion_entity": cam.get("motion_entity", ""), "motion": self.states.get(cam.get("motion_entity", ""), {}).get("state") == "on",
                 "recording": cid in self.recorders and self.recorders[cid].returncode is None,
+                "online": self.camera_online(cid, cam),
                 "record_error": self.record_errors.get(cid, ""),
                 "recorded_audio": self.recorded_audio(cid) if cam.get("mode") != "off" else None,
                 "selected": cid in self.config["selected"]}
@@ -763,6 +851,7 @@ class Vision:
                   "max_cameras": MAX_CAMERAS, "retention_days": self.config["retention_days"], "max_gb": self.config["max_gb"],
                   "protected_recordings": self.config.get("protected_recordings", {}),
                   "latency": int(self.config.get("latency", 0) or 0),
+                  "latency_needed": self.manual_latency_in_use(),
                   "show_names": self.config["show_names"], "selected_order": list(self.config["selected"]),
                   "views": self.config.get("views", [])}
         if include_key:

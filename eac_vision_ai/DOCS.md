@@ -4,6 +4,8 @@ Edizione per **mini PC amd64**. Importa le camere dall'integrazione ONVIF di Hom
 
 Nelle **Impostazioni → Rilevamento AI** puoi attivare/disattivare l'analisi, scegliere quante telecamere analizzare contemporaneamente (inizialmente 4), regolare sensibilità e categorie per ogni camera. L'AI usa il modello YOLOX Tiny della versione PC: il video si decodifica sulla GPU del mini PC quando possibile, il modello gira sulla CPU e analizza spesso solo quando c'è movimento. Gli oggetti lontani vengono riguardati ingranditi prima di creare un evento, come sul registratore PC. Prova prima con una camera sul tuo mini PC e controlla CPU, memoria e temperatura prima di aumentare il numero.
 
+Se una telecamera è staccata (spenta o senza rete) le app collegate mostrano **Telecamera offline** invece di un errore e l'AI non la analizza finché non torna: non occupa un posto fra le telecamere analizzate. Il pannello mostra la sua scheda spenta, senza errori che lampeggiano.
+
 Per l'archivio scegli una cartella già esistente sotto `/media`. Le nuove installazioni conservano 3 giorni di video e verificano ogni 5 minuti i file più vecchi. Il limite GB è facoltativo; l'app cerca comunque di riservare almeno il 5% del disco (minimo 2 GB) e non usa più dell'80% della capacità totale per le proprie registrazioni. Il segmento ancora in scrittura non viene cancellato.
 
 Nelle impostazioni trovi anche uso di CPU/memoria del servizio, spazio usato dai video, codice per collegare PC/TV/telefono modificabile e interruttore per togliere i nomi delle camere dalla griglia live. Se cambi il codice, aggiornalo nei client già collegati.

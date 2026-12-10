@@ -201,6 +201,203 @@ def broken_timeline(path: Path) -> tuple[int, bool] | None:
     return (video_step, bad_audio) if bad_audio or duration > 120 else None
 
 
+TIMING_GAIN = 0.05      # durante la registrazione: parte della differenza dall'arrivo corretta a ogni pacchetto
+FILE_GAIN = 0.01        # sul file completo la retta è già misurata: conta solo levigare il rumore
+TIMING_LIMIT = 2.4      # ritardo di tanti passi = fotogrammi mancati davvero (un fotogramma-chiave in ritardo arriva a 2.3)
+AUDIO_TIMING_LIMIT = 2.2    # per l'audio una coppia trascinata dal fotogramma-chiave arriva quasi a due passi di ritardo
+TIMING_FLOOR = 0.5      # la correzione non può allargare o stringere il passo oltre metà
+
+
+def _staircase(jumps: list[tuple[int, float]], argument: str) -> str:
+    """Espressione FFmpeg: 0 prima del primo buco, poi il tempo complessivo mancato (secondi)."""
+    text = f"{jumps[-1][1]:.9g}"
+    for k in range(len(jumps) - 2, -1, -1):
+        text = f"if(lt({argument},{jumps[k + 1][0]}),{jumps[k][1]:.9g},{text})"
+    return f"if(lt({argument},{jumps[0][0]}),0,{text})"
+
+
+def regular_timing(gain: float, limit: float, floor: float, start: int = 8,
+                   known: tuple[float, float, list[tuple[int, float]]] | None = None) -> str:
+    """Filtro FFmpeg (setts): fotogrammi o audio a ritmo regolare, agganciati all'orologio di arrivo.
+
+    La telecamera riprende a ritmo costante ma consegna a singhiozzo: fotogrammi a gruppi (41 ms, 82 ms, 82 ms
+    per una da 15 al secondo) e, all'inizio di ogni gruppo di fotogrammi (2-4 s), il fotogramma-chiave arriva
+    fino a 180 ms in ritardo trascinandosi dietro un pacchetto audio. Il filtro avanza di un passo e ogni volta
+    corregge solo "gain" della differenza dall'arrivo: quei ritardi diventano pochi millisecondi invece di uno
+    scatto, e audio e video, che hanno la stessa risposta, restano allineati. "floor" limita la correzione a un
+    passo minimo e massimo.
+    Quando il ritardo supera "limit" passi e il pacchetto dopo non arriva subito dietro (il fotogramma-chiave
+    in ritardo si porta dietro quelli in coda) mancano dei pacchetti: il tempo salta di un numero intero di passi
+    sulla stessa retta, non fino all'arrivo, che ha anche il suo ritardo.
+    Senza "known" il passo è quello medio dall'inizio della registrazione fino al pacchetto precedente (durante
+    la registrazione non si può sapere di più) e i primi "start" pacchetti passano come arrivano. Il ritardo del
+    primo pacchetto e i buchi sotto il limite spostano la retta di 1/"gain" volte la loro parte sul passo medio,
+    e la parte cala man mano che i pacchetti aumentano (con gain 0.05: una ventina di millisecondi per un buco
+    di un secondo dopo un minuto di registrazione). Con "known" (passo vero, posizione del primo pacchetto e buchi
+    veri, misurati sul file completo: vedi track_pacing) il ritmo è regolare dal primo pacchetto e il tempo salta
+    solo dove mancano dei pacchetti.
+    """
+    if known:
+        step, offset, jumps = known
+        advance = f"({step:.9g}/TB)"
+        if jumps:   # dopo un buco l'orologio salta: il pacchetto mancante non si riassegna a quelli dopo
+            advance = f"({advance}+({_staircase(jumps, 'N')})/TB-({_staircase(jumps, '(N-1)')})/TB)"
+        first, start = f"(STARTDTS+{offset:.9g}/TB)", 1
+    else:
+        # il passo medio fino al pacchetto precedente: un buco non lo gonfia appena arriva
+        advance, first = "((PREV_INDTS-STARTDTS)/(N-1))", "DTS"
+    gap = f"(DTS-PREV_OUTDTS-{advance})"
+    correction = f"{gain}*{gap}" if known else f"clip({gain}*{gap},-{floor}*{advance},{floor}*{advance})"
+    missing = f"gte({gap},{limit:g}*{advance})*gte(NEXT_DTS-DTS,{floor / 2:g}*{advance})"
+    jump = f"{advance}*round((DTS-PREV_OUTDTS)/{advance})"
+    dts = (f"if(lt(N,{start}),{first},if({missing},PREV_OUTDTS+{jump},"
+           f"PREV_OUTDTS+{advance}+{correction}))")
+    return f"setts=dts='{dts}':pts='PTS+({dts})-DTS'"
+
+
+VIDEO_TIMING = regular_timing(gain=TIMING_GAIN, limit=TIMING_LIMIT, floor=TIMING_FLOOR)
+AUDIO_TIMING = regular_timing(gain=TIMING_GAIN, limit=AUDIO_TIMING_LIMIT, floor=TIMING_FLOOR)
+
+
+def track_pacing(moov: bytes, handler: bytes) -> tuple[float, float, list[tuple[int, float]]] | None:
+    """Passo vero (secondi), posizione del primo pacchetto rispetto al suo arrivo e buchi veri, per una traccia.
+
+    Il fotogramma-chiave e qualche pacchetto audio arrivano in ritardo (lo scatto lungo è seguito da uno o due
+    corti) ma non spostano nulla: chi li segue torna al livello di prima. Un buco vero è uno stacco lungo dopo il
+    quale i pacchetti restano più indietro di un numero intero di passi, e il tempo deve saltare di altrettanto.
+    I buchi sono coppie (numero del pacchetto, tempo complessivo mancato in secondi).
+    """
+    for kind, codec, timescale, runs in _sample_timing(moov):
+        if kind != handler:
+            continue
+        times, gaps, arrival = [], [], 0
+        for count, delta in runs:
+            if count > 0 and delta > 0 and len(times) < 200000:   # un indice danneggiato non deve bloccare il registratore
+                count = min(count, 200000 - len(times))
+                times.extend(range(arrival, arrival + count * delta, delta))
+                gaps.extend([delta] * count)
+                arrival += count * delta
+        total = len(times)
+        if total < 16:
+            return None
+        late = {i for i in range(1, total) if gaps[i - 1] > 1.5 * sorted(gaps)[total // 2]}
+        if len(late) > total / 2:          # arrivi a gruppi così fitti che nessuno è "tipico": valgono tutti
+            late = set()
+        on_time = [i for i in range(total) if i not in late]
+        if len(on_time) < 16:
+            return None
+        middle = sum(on_time) / len(on_time)
+        spread = sum((i - middle) ** 2 for i in on_time)
+
+        def middle_of(values: list[float]) -> float:
+            return sorted(values)[len(values) // 2]
+
+        # prima stima del passo: pendenza su finestre di quindici pacchetti in orario, presa la mediana. Un buco
+        # allunga solo le finestre che lo contengono e non sposta la mediana
+        reach = 15
+        windows = sorted((times[i + reach] - times[i]) / reach for i in on_time
+                         if i + reach < total and i + reach not in late)
+        step, jumps = (windows[len(windows) // 2] if windows else 0.0), []
+        if step < 0:
+            return None
+        for attempt in range(4):
+            if attempt or not windows:
+                # il passo vero è la pendenza della retta dei pacchetti in orario, tolto il tempo dei buchi: un buco
+                # farebbe sembrare il passo più lungo. I buchi a loro volta si misurano su quella retta
+                holes, shift, next_jump = [], 0.0, 0
+                for i in range(total):
+                    if next_jump < len(jumps) and i >= jumps[next_jump][0]:
+                        shift = jumps[next_jump][1]
+                        next_jump += 1
+                    holes.append(shift)
+                step = sum((i - middle) * (times[i] - holes[i] - times[on_time[0]]) for i in on_time) / spread
+                if step <= 0:
+                    return None
+            if kind == b"soun" and codec == b"mp4a" and 0.8 * 1024 < step < 1.2 * 1024:
+                step = 1024            # un pacchetto AAC dura sempre 1024 campioni: più esatto di qualunque misura
+            # (qui i buchi non si tolgono: un pacchetto sta sempre più indietro di passi interi rispetto a prima)
+            level = [t - i * step for i, t in enumerate(times)]
+            # Un buco vero è uno stacco di almeno un passo e un quarto dopo il quale i pacchetti restano più indietro
+            # di un numero intero di passi. Non conta un pacchetto isolato in ritardo (il fotogramma-chiave, con
+            # quello in coda dietro): chi lo segue torna al livello di prima. Il confronto è con i pacchetti vicini,
+            # perché il passo della prima stima non è esatto e il livello pende un poco
+            jumps, shift, previous, line = [], 0.0, 0, None
+            for i in range(1, total):
+                if i < 3 or gaps[i - 1] < 1.25 * step:     # i primi pacchetti non bastano per un confronto
+                    continue
+                since = level[previous:i][-12:]
+                # da dove si era rimasti: subito dopo un buco, con pochi pacchetti nuovi, vale il livello che la
+                # retta deve avere (il buco è di passi interi), altrimenti la maggioranza dei pacchetti vicini
+                base = middle_of(since) if line is None or len(since) >= 6 else line
+                near = [x for x in level[i:i + 3] if x - base >= .5 * step]
+                after = [x for x in level[i:i + 12] if x - base >= .5 * step]
+                if total - i < 2 or len(near) < min(3, total - i) or len(after) < min(6, total - i):
+                    continue                # ritardo isolato (o ultimo pacchetto: non si può sapere)
+                missing = round((middle_of(near) - base) / step)
+                if missing < 1:
+                    continue
+                shift += missing * step
+                jumps.append((i, shift))
+                previous, line = i, base + missing * step
+        # la posizione dell'inizio è il livello dei pacchetti in orario fino al primo buco (il primo pacchetto può
+        # essere il fotogramma-chiave, in ritardo): lo stesso per video e audio, così le due rette restano una
+        # rispetto all'altra come al momento della ripresa
+        start = [level[i] for i in on_time if not jumps or i < jumps[0][0]]
+        return (step / timescale, middle_of(start) / timescale,
+                [(i, value / timescale) for i, value in jumps])
+    return None
+
+
+def paced_filters(moov: bytes | None) -> list[str]:
+    """Filtri per video e audio di un file già registrato, con ritmo, posizione d'inizio e buchi misurati sul file."""
+    known = {handler: track_pacing(moov, handler) if moov else None for handler in (b"vide", b"soun")}
+    if all(known.values()):
+        # le due tracce partono dallo stesso istante: senza elenco di montaggio il contenitore MP4 non rappresenta
+        # una traccia che inizia più tardi. La traccia che partirebbe dopo anticipa solo il primo pacchetto
+        # (isolato: è arrivato insieme al fotogramma-chiave) e dal secondo va dritta sulla sua retta
+        first = min(value[1] for value in known.values())
+        known = {handler: (step, first, ([(1, offset - first)] if offset > first and not (jumps and jumps[0][0] <= 1) else [])
+                           + [(index, offset - first + value) for index, value in jumps])
+                 for handler, (step, offset, jumps) in known.items()}
+    filters = []
+    for handler, option, fallback in ((b"vide", "-bsf:v", VIDEO_TIMING), (b"soun", "-bsf:a", AUDIO_TIMING)):
+        # sul file completo i buchi sono già misurati: la regola di sicurezza resta solo per un ritardo enorme
+        filters += [option, regular_timing(gain=FILE_GAIN, limit=4, floor=TIMING_FLOOR, known=known[handler])
+                    if known[handler] else fallback]
+    return filters
+
+
+def jittery_timeline(path: Path) -> bool:
+    """File salvato con l'istante di arrivo: il passo tra un fotogramma e l'altro salta."""
+    moov = _moov(path)
+    if moov is None:
+        return False
+    for _handler, _codec, _timescale, runs in _sample_timing(moov):
+        steps = sorted(delta for count, delta in runs if delta > 0 for _ in range(min(count, 10000)))
+        if len(steps) < 30:
+            continue
+        typical = steps[len(steps) // 2]
+        if typical and sum(1 for delta in steps if delta < typical * .6 or delta > typical * 1.4) > len(steps) * .1:
+            return True
+    return False
+
+
+def arrival_clock_file(path: Path) -> bool:
+    """Registrazione fatta con l'orologio di arrivo (dalla 0.2.12): i passi dei fotogrammi non sono quelli
+    fissi dell'orologio RTSP della telecamera, né il salto delle registrazioni precedenti alla riparazione."""
+    moov = _moov(path)
+    if moov is None:
+        return False
+    for handler, _codec, timescale, runs in _sample_timing(moov):
+        if handler != b"vide" or not runs:
+            continue
+        if runs[0][0] == 1 and runs[0][1] > 2 * timescale:
+            return False
+        steps = {delta for count, delta in runs}
+        return len(steps) > 3 or max(steps) - min(steps) > 2
+    return False
+
+
 class Mp4Compatibility:
     def __init__(self, data: Path, ffmpeg: str, max_bytes: int = 256 * 1024 * 1024):
         self.directory = data / "apple_mp4"
@@ -219,7 +416,9 @@ class Mp4Compatibility:
             apple_tag = await asyncio.to_thread(needs_hvc1, source)
             bad_audio_edit = await asyncio.to_thread(needs_audio_edit_fix, source)
             timing = await asyncio.to_thread(broken_timeline, source)
-            if not apple_tag and not bad_audio_edit and not timing:
+            # registrato con l'istante di arrivo (dalla 0.2.12): tempi regolari senza scatti né buchi nell'audio
+            jitter = not timing and await asyncio.to_thread(jittery_timeline, source)
+            if not apple_tag and not bad_audio_edit and not timing and not jitter:
                 return source
             async with self.lock:
                 if target.is_file():
@@ -233,6 +432,10 @@ class Mp4Compatibility:
                         timing_args += ["-bsf:v", f"setts=pts=N*{step}+PTS-DTS:dts=N*{step}:duration={step}"]
                         if bad_audio:
                             timing_args += ["-bsf:a", "setts=pts=N*1024:dts=N*1024:duration=1024"]
+                    elif jitter:
+                        # ritmo già misurato sul file completo: regolare dal primo fotogramma
+                        moov = await asyncio.to_thread(_moov, source)
+                        timing_args += paced_filters(moov)
                     process = await asyncio.create_subprocess_exec(
                         self.ffmpeg, "-hide_banner", "-nostdin", "-loglevel", "error",
                         "-ignore_editlist", "1", "-i", str(source), "-map", "0:v:0", "-map", "0:a?",

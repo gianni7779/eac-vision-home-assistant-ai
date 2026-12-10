@@ -1,5 +1,21 @@
 # Novità
 
+## 0.2.14
+
+- **Audio e video in tempo nelle registrazioni.** Le telecamere consegnano i pacchetti a singhiozzo (fotogrammi a
+  gruppi, il fotogramma-chiave fino a 180 ms in ritardo) e il registratore li salvava con l'orario di arrivo: il
+  video tremava e l'audio non corrispondeva alle immagini. Ora i tempi seguono il ritmo regolare della ripresa, con
+  la stessa risposta per audio e video, e quando mancano dei pacchetti il tempo salta di un numero esatto di passi.
+- Le registrazioni salvate dalle versioni 0.2.12 e 0.2.13 con lo stesso difetto vengono regolarizzate quando le
+  apri, senza ricodificare il video.
+- **Orario delle registrazioni giusto da solo:** le registrazioni nuove tengono conto del secondo che passa fra la
+  ripresa e l'arrivo sul registratore. "Correzione orario registrazioni vecchie" serve solo per i file registrati
+  fino al 10 dicembre 2026 e sparisce dalle impostazioni quando non ce ne sono più.
+- **Telecamera offline:** se una telecamera è staccata le app mostrano "Telecamera offline" al posto di un errore.
+  L'AI non perde tempo, né un posto tra le telecamere analizzate, con le telecamere staccate: quando si ricollegano
+  riparte da sola.
+- Il pannello è più fermo: la scheda di una telecamera staccata non lampeggia più fra errore e ripresa.
+
 ## 0.2.13
 
 - Vista condivisa a sette telecamere con CANCELLO GRANDE in evidenza e riquadri interi.

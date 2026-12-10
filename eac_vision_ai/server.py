@@ -351,7 +351,8 @@ async def recording_days(request: web.Request) -> web.Response:
 async def nvr_info(request: web.Request) -> web.Response:
     v = vision(request)
     return web.json_response({"app": "EAC Vision NVR", "name": APP_NAME, "port": 8767, "version": APP_VERSION, "hls": True,
-                              "latency": int(v.config.get("latency", 0) or 0)})
+                              "latency": int(v.config.get("latency", 0) or 0),
+                              "latency_needed": v.manual_latency_in_use()})
 
 
 async def hevc_fix(v: Vision, stream: str) -> dict | None:
@@ -468,6 +469,7 @@ async def nvr_cameras(request: web.Request) -> web.Response:
     cams = [{"id": cid, "name": cam.get("name", cid), "sub": cid in low, "snapshot": True, "mjpeg": False,
              "convert": False, "recorded": cam.get("mode") != "off" and bool(v.storage_root(require_space=False)),
              "recording": cid in v.recorders and v.recorders[cid].returncode is None,
+             "online": v.camera_online(cid, cam),
              "recordedAudio": v.recorded_audio(cid), **v.controls.camera_flags(cid)}
             for cid, cam in v.configured()]
     return web.json_response({"name": APP_NAME, "cams": cams, "mosaic": False})

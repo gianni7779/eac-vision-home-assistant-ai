@@ -268,13 +268,16 @@ def main() -> None:
         print(f"Camera {cam['name']}: {len(files)} completed clips to scan", flush=True)
         for index, path in enumerate(files, 1):
             try:
+                # lo stesso orario che le app mostrano per quel file (core.Vision.segments)
+                clip_start = datetime.strptime(path.stem, "%Y-%m-%d_%H-%M-%S").timestamp()
+                latency_ms = vision.recorded_latency(cid, clip_start) * 1000
                 try:
-                    scan_clip(path, scan, int(vision.config.get("latency", 0) or 0) * 1000, args.fps)
+                    scan_clip(path, scan, latency_ms, args.fps)
                 except RuntimeError:
                     if not hw_decode_args():
                         raise
                     # GPU decode refused this clip: same clip again on CPU.
-                    scan_clip(path, scan, int(vision.config.get("latency", 0) or 0) * 1000, args.fps, hw=False)
+                    scan_clip(path, scan, latency_ms, args.fps, hw=False)
             except (OSError, subprocess.SubprocessError, ValueError, RuntimeError, cv2.error) as exc:
                 print(f"Skipped unreadable clip {path.name}: {type(exc).__name__}", flush=True)
                 progress["decode_errors"] = int(progress.get("decode_errors", 0)) + 1

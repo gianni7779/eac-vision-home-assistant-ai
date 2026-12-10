@@ -170,6 +170,12 @@ function renderViewGrid(grid, view){
 }
 function makeTile(cam, live) {
   const tile = document.createElement('div'); tile.className='tile'; tile.dataset.id=cam.id;
+  // Telecamera staccata (il registratore non riceve i suoi fotogrammi): niente istantanee né live da
+  // richiedere, solo l'avviso. Le altre continuano senza ricostruzioni continue della griglia.
+  const offline=cam.online===false;
+  if (offline) {
+    const note=document.createElement('div'); note.className='tile-offline'; note.textContent='Telecamera offline'; tile.append(note);
+  } else {
   const image = document.createElement('img'); image.alt=''; image.loading='lazy'; image.draggable=false; image.src=apiUrl('api/snapshot/'+encodeURIComponent(cam.id)+'?t='+Date.now()); tile.append(image);
   if (live) {
     const video=document.createElement('video'); video.autoplay=true; video.muted=true; video.playsInline=true; video.style.opacity='0';
@@ -179,11 +185,12 @@ function makeTile(cam, live) {
     const player=new MsePlayer(video, cam.id, message => { error.textContent=message; error.hidden=false; video.style.display='none'; });
     players.push(player); player.start();
   }
+  }
   const shade=document.createElement('div'); shade.className='tile-shade';
   const name=document.createElement('span'); name.textContent=cam.name; shade.append(name);
-  const badge=document.createElement('span'); badge.className='badge'; badge.textContent=live?'LIVE':'ANTEPRIMA'; shade.append(badge);
+  const badge=document.createElement('span'); badge.className='badge'; badge.textContent=offline?'OFFLINE':live?'LIVE':'ANTEPRIMA'; shade.append(badge);
   tile.append(shade);
-  if (cam.recording) { const rec=document.createElement('span'); rec.className='badge rec'; rec.textContent='● REC'; rec.style.cssText='position:absolute;top:12px;right:12px'; tile.append(rec); }
+  if (cam.recording && !offline) { const rec=document.createElement('span'); rec.className='badge rec'; rec.textContent='● REC'; rec.style.cssText='position:absolute;top:12px;right:12px'; tile.append(rec); }
   tile.tabIndex=0;tile.setAttribute('role','button');tile.setAttribute('aria-label',(reorderMode?'Sposta ':'Apri ')+cam.name);
   tile.draggable = reorderMode;
   if (moveSource === cam.id) tile.classList.add('move-source');
@@ -201,7 +208,9 @@ function renderLive(force=false) {
   if (detailCamId) return;
   const cams=orderedLiveCameras();
   $('reorder-button').disabled=cams.length<2&&!reorderMode;
-  const signature=cams.map(c=>c.id+':'+c.name+':'+c.recording).join('|')+':'+budget+':'+JSON.stringify(currentView());
+  // nello stato c'è "online" (stabile): "recording" oscilla ogni volta che il registratore riprova una
+  // telecamera staccata e farebbe rifare e lampeggiare tutta la griglia
+  const signature=cams.map(c=>c.id+':'+c.name+':'+c.online).join('|')+':'+budget+':'+JSON.stringify(currentView());
   if (!force && signature===visibleIds) return;
   visibleIds=signature; stopPlayers();
   const grid=$('camera-grid'); grid.replaceChildren();
@@ -260,7 +269,19 @@ function loadDetailCamera(id) {
   $('detail-counter').textContent=(detailCams.indexOf(cam)+1)+' / '+detailCams.length;
   $('detail-rec').hidden=!cam.recording;
   $('detail-prev').disabled=detailCams.length<2;$('detail-next').disabled=detailCams.length<2;
-  $('detail-snapshot').src=apiUrl('api/snapshot/'+encodeURIComponent(id)+'?t='+Date.now());
+  const snapshot=$('detail-snapshot');
+  if(cam.online===false){
+    // staccata: avviso chiaro, senza richieste di live e istantanee destinate a fallire
+    if(detailPlayer){detailPlayer.stop();detailPlayer=null}
+    const video=$('detail-video');video.pause();video.removeAttribute('src');video.load();video.style.opacity='0';
+    snapshot.removeAttribute('src');snapshot.hidden=true;
+    for(const id of ['detail-ptz-toggle','detail-light','detail-siren','detail-settings'])$(id).hidden=true;
+    $('detail-ptz').hidden=true;
+    detailStatus('Telecamera offline');
+    return;
+  }
+  snapshot.hidden=false;
+  snapshot.src=apiUrl('api/snapshot/'+encodeURIComponent(id)+'?t='+Date.now());
   detailStatus('Collegamento al video…');
   startDetailStream(id,true);
   $('detail-ptz').hidden=true;$('detail-ptz-toggle').setAttribute('aria-pressed','false');
@@ -731,6 +752,9 @@ async function loadAISettings(){
     $('ai-enabled').checked=aiState.enabled;
     $('ai-max-cameras').value=String(aiState.max_cameras);
     $('ai-latency').value=String(aiState.latency||0);
+    // le registrazioni nuove hanno l'orario giusto da sole: la correzione a mano serve solo finché restano le vecchie
+    const manualLatency=aiState.latency_needed!==false;
+    $('ai-latency-label').hidden=!manualLatency;$('ai-latency-help').hidden=!manualLatency;
     $('ai-status').textContent=`${aiState.status} · ${aiState.inferences} analisi · ${aiState.ms} ms in media${aiState.second_looks?` · ${aiState.second_looks} secondi sguardi`:''}`;
     const list=$('ai-camera-list');list.replaceChildren();
     for(const [id,cam] of Object.entries(aiState.cams)){

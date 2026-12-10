@@ -5,6 +5,7 @@ import sys
 import tempfile
 import time
 import unittest
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -13,7 +14,7 @@ import aiohttp
 from aiohttp import web, WSMsgType
 from aiohttp.test_utils import TestClient, TestServer
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "eac_vision_ai"))
+sys.path.insert(0, os.environ.get("EAC_AI_APP_DIR", str(Path(__file__).resolve().parents[1] / "eac_vision_ai")))
 import core
 import server
 import ai
@@ -624,6 +625,142 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+
+    async def test_camera_online_follows_real_frames_not_recorder_process(self):
+        cam = self.vision.config["cameras"][self.cid]
+        cam["mode"] = "continuous"
+        # senza disco il registratore non segue la telecamera: stato sconosciuto
+        self.assertIsNone(self.vision.camera_online(self.cid, cam))
+        self.vision.set_storage(str(core.MEDIA / "nas"), 7, 0)
+        self.vision.relay = SimpleNamespace(returncode=None)
+        self.assertFalse(self.vision.camera_online(self.cid, cam))
+        # prima registrazione dopo l'avvio: fino a 30 s per ricevere il primo fotogramma
+        self.vision.recorders[self.cid] = SimpleNamespace(returncode=None)
+        self.vision.recorder_started[self.cid] = time.monotonic() - 5
+        self.assertTrue(self.vision.camera_online(self.cid, cam))
+        # il processo riparte continuamente ma i fotogrammi non arrivano: dopo 30 s è staccata
+        self.vision.recorder_started[self.cid] = time.monotonic() - 31
+        self.assertFalse(self.vision.camera_online(self.cid, cam))
+        # arrivano i fotogrammi: online finché continuano, anche se nel frattempo il processo riparte
+        class Progress:
+            lines = [b"frame=5\n", b"out_time_ms=1500\n", b"progress=continue\n"]
+
+            async def readline(self):
+                return self.lines.pop(0) if self.lines else b""
+
+        await self.vision.watch_progress(self.cid, SimpleNamespace(stdout=Progress()))
+        await asyncio.sleep(0)
+        self.vision.recorder_started[self.cid] = time.monotonic()
+        self.assertTrue(self.vision.camera_online(self.cid, cam))
+        key = self.vision.client_key
+        cams = await (await self.lan.get("/eacnvr/cameras?key=" + key)).json()
+        self.assertTrue(cams["cams"][0]["online"])
+        status = await (await self.ingress.get("/api/status")).json()
+        self.assertTrue(status["cameras"][0]["online"])
+        # staccata: il processo può restare attivo, ma senza fotogrammi è offline e ci resta
+        self.vision.frames_at[self.cid] = time.monotonic() - 21
+        self.vision.recorder_started[self.cid] = time.monotonic()
+        self.assertFalse(self.vision.camera_online(self.cid, cam))
+        self.vision.failed_cameras.add(self.cid)
+        self.vision.frames_at.pop(self.cid)
+        self.assertFalse(self.vision.camera_online(self.cid, cam))
+        # ricollegata: online appena tornano i fotogrammi
+        Progress.lines = [b"out_time_ms=3000\n"]
+        await self.vision.watch_progress(self.cid, SimpleNamespace(stdout=Progress()))
+        await asyncio.sleep(0)
+        self.assertTrue(self.vision.camera_online(self.cid, cam))
+        self.assertNotIn(self.cid, self.vision.failed_cameras)
+        # registrazione spenta per quella telecamera: stato sconosciuto, il live resta possibile
+        cam["mode"] = "off"
+        self.assertIsNone(self.vision.camera_online(self.cid, cam))
+
+    async def test_recorder_regularises_timing_on_the_arrival_clock(self):
+        self.vision.config["cameras"][self.cid]["mode"] = "continuous"
+        self.vision.set_storage(str(core.MEDIA / "nas"), 7, 0)
+        started = []
+
+        async def fake_exec(*args, **kwargs):
+            started.append(args)
+            return SimpleNamespace(returncode=None, stdout=None)
+
+        with patch.object(core.asyncio, "create_subprocess_exec", fake_exec):
+            await self.vision.start_recorder(self.cid, self.vision.storage_root())
+        args = started[0]
+        # l'orologio di arrivo non dipende dall'orologio RTSP della telecamera…
+        self.assertEqual(args.count("-use_wallclock_as_timestamps"), 1)
+        # …e il filtro porta fotogrammi e audio a un ritmo regolare senza perderne l'allineamento
+        self.assertEqual(args[args.index("-bsf:v") + 1], core.VIDEO_TIMING)
+        self.assertEqual(args[args.index("-bsf:a") + 1], core.AUDIO_TIMING)
+        for expression in (core.VIDEO_TIMING, core.AUDIO_TIMING):
+            self.assertTrue(expression.startswith("setts=dts='if(lt(N,8),DTS,"))
+            self.assertIn("':pts='PTS+(", expression)
+            # dentro le espressioni niente virgolette né spazi: FFmpeg le legge come un valore solo
+            self.assertNotIn("'", expression[len("setts=dts='"):expression.index("':pts='")])
+        self.assertNotIn(" ", core.VIDEO_TIMING + core.AUDIO_TIMING)
+
+    async def test_timeline_uses_fixed_latency_for_arrival_clock_recordings(self):
+        self.vision.set_storage(str(core.MEDIA / "nas"), 7, 0)
+        self.vision.config["latency"] = 10       # le registrazioni vecchie restavano indietro di 10 s
+        folder = core.MEDIA / "nas" / self.cid
+        folder.mkdir(parents=True)
+        for hour in range(24):
+            for minute in (0, 30):
+                (folder / f"2026-12-10_{hour:02d}-{minute:02d}-00.mp4").write_bytes(b"demo")
+
+        def recorded_with_arrival_clock(path):
+            return path.name >= "2026-12-10_15-30-00.mp4"
+
+        with patch.object(core, "arrival_clock_file", side_effect=recorded_with_arrival_clock) as probe:
+            items = {item["name"]: item["start"] for item in self.vision.segments(self.cid, "2026-12-10")}
+            # finché sul disco restano registrazioni vecchie, la correzione a mano serve ancora
+            self.assertTrue(self.vision.manual_latency_in_use())
+        clock = lambda name: datetime.strptime(name[:19], "%Y-%m-%d_%H-%M-%S").timestamp()  # noqa: E731
+        self.assertEqual(items["2026-12-10_15-00-00.mp4"], clock("2026-12-10_15-00-00") - 10)
+        self.assertEqual(items["2026-12-10_15-30-00.mp4"], clock("2026-12-10_15-30-00") - core.ARRIVAL_LATENCY)
+        self.assertEqual(items["2026-12-10_23-30-00.mp4"], clock("2026-12-10_23-30-00") - core.ARRIVAL_LATENCY)
+        # i file sono in ordine di tempo: basta una ricerca binaria, non leggere ogni file
+        self.assertLessEqual(probe.call_count, 8)
+        # telecamera senza registrazioni nuove (staccata da prima): resta la correzione scelta
+        other = core.camera_id("camera.back")
+        self.vision.config["cameras"][other] = {"entity_id": "camera.back", "name": "Retro", "mode": "continuous"}
+        self.assertEqual(self.vision.arrival_clock_start(other), float("inf"))
+
+    async def test_ai_waits_for_a_detached_camera_without_starting_its_decoder(self):
+        self.vision.config["cameras"][self.cid]["mode"] = "continuous"
+        self.vision.set_storage(str(core.MEDIA / "nas"), 7, 0)
+        self.vision.relay = SimpleNamespace(returncode=None)
+        self.vision.ai = detector = ai.VisionAI(self.vision)
+        detector.detector = SimpleNamespace(device="CPU · prova")
+        detector.reconcile_interval = 0.02
+        started = []
+
+        async def fake_watch(cid, stream):
+            started.append(cid)
+            await asyncio.sleep(3600)
+
+        detector.watch = fake_watch
+        detector.low_streams[self.cid] = "ai_" + self.cid
+        detector.low_retry_at[self.cid] = time.monotonic() + 3600
+        with patch.object(core, "memory_available_mb", lambda: 4096):
+            task = asyncio.create_task(detector.reconcile())
+            try:
+                await asyncio.sleep(0.05)
+                # nessun registratore: per l'AI la telecamera è staccata, niente decodifiche né errori
+                self.assertEqual(started, [])
+                self.assertFalse((await detector.wait_state(0, 0))["cams"][self.cid]["watching"])
+                # torna a mandare fotogrammi: riparte da sola, con il profilo leggero da riprovare subito
+                self.vision.recorders[self.cid] = SimpleNamespace(returncode=None)
+                self.vision.recorder_started[self.cid] = time.monotonic()
+                detector.runtime[self.cid] = {"error": "Video AI: TimeoutError", "watching": False, "counts": dict.fromkeys(ai.LABELS, 0),
+                                              "motion": False, "tracks": {}, "last_infer": 0, "frames": 0, "inferences": 0, "last_frame": 0}
+                await asyncio.sleep(0.1)
+                self.assertEqual(started, [self.cid])
+                self.assertNotIn(self.cid, detector.low_retry_at)
+                self.assertEqual(detector.runtime[self.cid]["error"], "")
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                await detector.stop()
 
     async def test_active_recording_hides_only_current_file(self):
         self.vision.set_storage(str(core.MEDIA / "nas"), 7, 0)
