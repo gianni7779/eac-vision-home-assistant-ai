@@ -1,5 +1,14 @@
 # Novità
 
+## 0.2.12
+
+- Riparate le registrazioni con un salto nei timestamp dopo il primo fotogramma: i file già
+  salvati tornano riproducibili su iPhone, PC e altri client senza ricodificare il video.
+- Le nuove registrazioni usano l'orologio del registratore per i timestamp in ingresso, così
+  un salto dell'orologio RTSP non può lasciare il video fermo mentre il lettore avanza.
+- La correzione dei timestamp si applica anche prima della conversione H.264 richiesta da alcuni
+  dispositivi. I file originali restano intatti: viene preparata una copia su richiesta.
+
 ## 0.2.11
 
 - Riparazione audio più prudente: le EZVIZ azzerano l'audio quando c'è silenzio, quindi la

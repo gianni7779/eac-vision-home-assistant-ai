@@ -119,6 +119,88 @@ def needs_hvc1(path: Path) -> bool:
     return moov is not None and b"hev1" in moov and b"hvcC" in moov
 
 
+def _sample_timing(moov: bytes):
+    """Yield the handler, codec, media timescale and stts runs of each MP4 track."""
+    for kind, a, b in _boxes(moov):
+        if kind != b"trak":
+            continue
+        for child, ca, cb in _boxes(moov, a, b):
+            if child != b"mdia":
+                continue
+            media = list(_boxes(moov, ca, cb))
+            handler = next((moov[x + 8:x + 12] for k, x, y in media
+                            if k == b"hdlr" and x + 12 <= y), b"")
+            header = next(((x, y) for k, x, y in media if k == b"mdhd"), None)
+            if not header:
+                continue
+            x, y = header
+            scale_at = x + (20 if moov[x] == 1 else 12)
+            if scale_at + 4 > y:
+                continue
+            timescale = int.from_bytes(moov[scale_at:scale_at + 4], "big")
+            if timescale <= 0:
+                continue
+            for k, x, y in media:
+                if k != b"minf":
+                    continue
+                for sk, sx, sy in _boxes(moov, x, y):
+                    if sk != b"stbl":
+                        continue
+                    codec = next((moov[tx + 12:tx + 16] for tk, tx, ty in _boxes(moov, sx, sy)
+                                  if tk == b"stsd" and tx + 16 <= ty), b"")
+                    for tk, tx, ty in _boxes(moov, sx, sy):
+                        if tk != b"stts" or tx + 8 > ty:
+                            continue
+                        count = min(int.from_bytes(moov[tx + 4:tx + 8], "big"), 10000)
+                        runs = []
+                        for offset in range(tx + 8, min(ty, tx + 8 + count * 8), 8):
+                            if offset + 8 <= ty:
+                                runs.append((int.from_bytes(moov[offset:offset + 4], "big"),
+                                             int.from_bytes(moov[offset + 4:offset + 8], "big")))
+                        yield handler, codec, timescale, runs
+
+
+def broken_timeline(path: Path) -> tuple[int, bool] | None:
+    """Find the FFmpeg segmenter fault: one frame at zero, then a multi-hour gap.
+
+    Returns the video packet duration and whether AAC packet times also need
+    reconstruction. Normal recordings require only a small moov read.
+    """
+    moov = _moov(path)
+    if moov is None:
+        return None
+    duration = 0
+    for kind, x, y in _boxes(moov):
+        if kind != b"mvhd":
+            continue
+        version = moov[x]
+        scale_at = x + (20 if version == 1 else 12)
+        width = 8 if version == 1 else 4
+        if scale_at + 4 + width <= y:
+            scale = int.from_bytes(moov[scale_at:scale_at + 4], "big")
+            if scale:
+                duration = int.from_bytes(moov[scale_at + 4:scale_at + 4 + width], "big") / scale
+        break
+    video_step = None
+    video_timescale = 0
+    bad_audio = False
+    jump = 0
+    for handler, codec, timescale, runs in _sample_timing(moov):
+        if handler == b"vide":
+            normal = [(count, delta) for count, delta in runs if count > 0 and 0 < delta < timescale]
+            if normal and runs and runs[0][0] == 1:
+                video_step = max(normal)[1]
+                video_timescale = timescale
+                jump = runs[0][1]
+        elif handler == b"soun" and codec == b"mp4a":
+            total = sum(count for count, _ in runs)
+            too_short = sum(count for count, delta in runs if delta < 128)
+            bad_audio = total > 0 and too_short > total / 2
+    if not video_step or jump <= max(2 * video_timescale, 10 * video_step):
+        return None
+    return (video_step, bad_audio) if bad_audio or duration > 120 else None
+
+
 class Mp4Compatibility:
     def __init__(self, data: Path, ffmpeg: str, max_bytes: int = 256 * 1024 * 1024):
         self.directory = data / "apple_mp4"
@@ -130,13 +212,14 @@ class Mp4Compatibility:
         """Repair broken audio timelines and HEVC tags without decoding the video."""
         try:
             stat = await asyncio.to_thread(source.stat)
-            identity = f"v2:{source}:{stat.st_size}:{stat.st_mtime_ns}".encode()
+            identity = f"v3:{source}:{stat.st_size}:{stat.st_mtime_ns}".encode()
             target = self.directory / (hashlib.sha256(identity).hexdigest() + ".mp4")
             if target.is_file():
                 return target
             apple_tag = await asyncio.to_thread(needs_hvc1, source)
             bad_audio_edit = await asyncio.to_thread(needs_audio_edit_fix, source)
-            if not apple_tag and not bad_audio_edit:
+            timing = await asyncio.to_thread(broken_timeline, source)
+            if not apple_tag and not bad_audio_edit and not timing:
                 return source
             async with self.lock:
                 if target.is_file():
@@ -144,10 +227,16 @@ class Mp4Compatibility:
                 self.directory.mkdir(parents=True, exist_ok=True)
                 temporary = target.with_suffix(".partial")
                 try:
+                    timing_args = []
+                    if timing:
+                        step, bad_audio = timing
+                        timing_args += ["-bsf:v", f"setts=pts=N*{step}+PTS-DTS:dts=N*{step}:duration={step}"]
+                        if bad_audio:
+                            timing_args += ["-bsf:a", "setts=pts=N*1024:dts=N*1024:duration=1024"]
                     process = await asyncio.create_subprocess_exec(
                         self.ffmpeg, "-hide_banner", "-nostdin", "-loglevel", "error",
                         "-ignore_editlist", "1", "-i", str(source), "-map", "0:v:0", "-map", "0:a?",
-                        "-c", "copy", *(["-tag:v:0", "hvc1"] if apple_tag else []),
+                        "-c", "copy", *timing_args, *(["-tag:v:0", "hvc1"] if apple_tag else []),
                         "-use_editlist", "0", "-movflags", "+faststart",
                         "-f", "mp4", "-y", str(temporary),
                         stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)

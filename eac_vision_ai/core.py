@@ -30,7 +30,7 @@ GO_API = "http://127.0.0.1:11984"
 GO_RTSP = "rtsp://127.0.0.1:18554"
 MAX_CAMERAS = 16
 APP_NAME = "EAC Vision AI Home Assistant"
-APP_VERSION = "0.2.11"
+APP_VERSION = "0.2.12"
 FILE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}\.mp4$")
 
 
@@ -499,11 +499,13 @@ class Vision:
         # faststart: l'indice MP4 all'inizio del file, così le app (Android incluso) riproducono
         # il segmento senza dover prima leggere l'indice alla fine.
         args = [FFMPEG, "-hide_banner", "-loglevel", "error", "-progress", "pipe:1", "-stats_period", "5",
-                "-rtsp_transport", "tcp", "-i", GO_RTSP + "/" + cid]
+                "-rtsp_transport", "tcp", "-use_wallclock_as_timestamps", "1",
+                "-i", GO_RTSP + "/" + cid]
         if audio_source:
             # Keep the full-resolution main video, taking just the microphone
             # from an ONVIF secondary profile when the main profile lacks it.
-            args += ["-rtsp_transport", "tcp", "-i", GO_RTSP + "/" + audio_source + "?audio"]
+            args += ["-rtsp_transport", "tcp", "-use_wallclock_as_timestamps", "1",
+                     "-i", GO_RTSP + "/" + audio_source + "?audio"]
         args += ["-map", "0:v:0", "-map", "1:a:0" if audio_source else "0:a:0?",
                 "-c:v", "copy", "-c:a", "aac", "-b:a", "48k", "-ac", "1",
                 "-f", "segment", "-segment_time", "30",
