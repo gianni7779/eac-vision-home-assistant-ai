@@ -90,6 +90,23 @@ function setReorderMode(enabled) {
 }
 async function moveSelectedCamera(from, to) {
   if (savingOrder || !state || from === to) return;
+  const view = (state.views || [])[0];
+  if (view && VIEW_LAYOUTS[view.layout]) {
+    const source = view.slots.indexOf(from), target = view.slots.indexOf(to);
+    if (source < 0 || target < 0) return;
+    const views = state.views.map(item => ({...item, slots:[...item.slots]}));
+    [views[0].slots[source], views[0].slots[target]] = [views[0].slots[target], views[0].slots[source]];
+    savingOrder = true;
+    try {
+      const saved = await request('api/views', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({views})});
+      state.views = saved.views;
+      moveSource = null;
+      renderLive(true);
+      toast('Posizione salvata su tutti i dispositivi');
+    } catch (error) { toast('Posizione non salvata: ' + error.message); }
+    finally { savingOrder = false; }
+    return;
+  }
   const visible = orderedLiveCameras().map(cam => cam.id);
   const source = visible.indexOf(from), target = visible.indexOf(to);
   if (source < 0 || target < 0) return;
@@ -118,6 +135,38 @@ function chooseLiveTile(id) {
     moveSource = null;
     for (const tile of document.querySelectorAll('#camera-grid .tile')) tile.classList.remove('move-source');
   } else moveSelectedCamera(moveSource, id);
+}
+// Fire TV remotes provide directional keys, not drag-and-drop. While the
+// existing "Sposta" mode is active, each arrow swaps the focused tile.
+document.addEventListener('keydown', event => {
+  if (!reorderMode || page !== 'live' || detailCamId) return;
+  const delta = ({ArrowLeft:-1, ArrowUp:-1, ArrowRight:1, ArrowDown:1})[event.key];
+  if (!delta) return;
+  const tiles = [...document.querySelectorAll('#camera-grid .tile[data-id]')];
+  const active = event.target.closest?.('#camera-grid .tile[data-id]');
+  if (!active) return;
+  const from = tiles.indexOf(active), to = from + delta;
+  if (to < 0 || to >= tiles.length) return;
+  event.preventDefault();
+  moveSelectedCamera(active.dataset.id, tiles[to].dataset.id);
+});
+// Viste condivise con le app (stessi layout di EAC Vision PC/TV): [x, y, larghezza, altezza]
+const VIEW_LAYOUTS={
+  L6:{cols:3,rows:3,cells:[[0,0,2,2],[2,0,1,1],[2,1,1,1],[0,2,1,1],[1,2,1,1],[2,2,1,1]]},
+  L7:{cols:3,rows:4,cells:[[0,0,2,3],[2,0,1,1],[2,1,1,1],[2,2,1,1],[2,3,1,1],[0,3,1,1],[1,3,1,1]]},
+  L8:{cols:4,rows:4,cells:[[0,0,3,3],[3,0,1,1],[3,1,1,1],[3,2,1,1],[0,3,1,1],[1,3,1,1],[2,3,1,1],[3,3,1,1]]},
+  L13:{cols:4,rows:4,cells:[[1,1,2,2],[0,0,1,1],[1,0,1,1],[2,0,1,1],[3,0,1,1],[0,1,1,1],[3,1,1,1],[0,2,1,1],[3,2,1,1],[0,3,1,1],[1,3,1,1],[2,3,1,1],[3,3,1,1]]}
+};
+function currentView(){const v=(state&&state.views||[])[0];return v&&VIEW_LAYOUTS[v.layout]?v:null}
+function renderViewGrid(grid, view){
+  const def=VIEW_LAYOUTS[view.layout],box=document.createElement('div');box.className='view-grid';
+  box.style.gridTemplateColumns=`repeat(${def.cols},1fr)`;box.style.gridTemplateRows=`repeat(${def.rows},1fr)`;
+  def.cells.forEach((c,i)=>{
+    const cam=state.cameras.find(x=>x.id===view.slots[i]);
+    const tile=cam?makeTile(cam,i<budget):Object.assign(document.createElement('div'),{className:'tile'});
+    tile.style.gridColumn=(c[0]+1)+' / span '+c[2];tile.style.gridRow=(c[1]+1)+' / span '+c[3];box.append(tile);
+  });
+  grid.append(box);
 }
 function makeTile(cam, live) {
   const tile = document.createElement('div'); tile.className='tile'; tile.dataset.id=cam.id;
@@ -152,12 +201,14 @@ function renderLive(force=false) {
   if (detailCamId) return;
   const cams=orderedLiveCameras();
   $('reorder-button').disabled=cams.length<2&&!reorderMode;
-  const signature=cams.map(c=>c.id+':'+c.name+':'+c.recording).join('|')+':'+budget;
+  const signature=cams.map(c=>c.id+':'+c.name+':'+c.recording).join('|')+':'+budget+':'+JSON.stringify(currentView());
   if (!force && signature===visibleIds) return;
   visibleIds=signature; stopPlayers();
   const grid=$('camera-grid'); grid.replaceChildren();
   $('empty-live').hidden=cams.length>0; grid.hidden=cams.length===0;
   if (!cams.length) return;
+  const view=currentView();
+  if (view) { renderViewGrid(grid, view); return; }
   let offset=0;
   const counts=cameraRows(cams.length),columns=Math.max(...counts);
   for (const count of counts) {

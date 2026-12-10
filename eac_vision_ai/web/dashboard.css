@@ -186,3 +186,6 @@ body.reorder-mode #camera-grid .tile.move-source, body.reorder-mode #camera-grid
 .camset-row > span { flex:1; }
 .camset-row input[type=checkbox] { width:22px; height:22px; }
 .camset-row input[type=range] { width:140px; }
+
+.view-grid { display:grid; gap:5px; flex:1; min-height:0; }
+.view-grid .tile { cursor:pointer; }

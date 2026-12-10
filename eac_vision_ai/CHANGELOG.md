@@ -1,5 +1,11 @@
 # Novità
 
+## 0.2.13
+
+- Vista condivisa a sette telecamere con CANCELLO GRANDE in evidenza e riquadri interi.
+- Spostamento delle telecamere con le frecce del telecomando Fire TV nella modalità Sposta.
+- Posizioni della vista salvate per i dispositivi collegati.
+
 ## 0.2.12
 
 - Riparate le registrazioni con un salto nei timestamp dopo il primo fotogramma: i file già

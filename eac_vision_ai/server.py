@@ -478,7 +478,39 @@ async def nvr_views(request: web.Request) -> web.Response:
     available = {cid for cid, _ in v.configured()}
     selected = [cid for cid in v.config["selected"] if cid in available][:MAX_CAMERAS]
     layout = "L4" if len(selected) <= 4 else "L9" if len(selected) <= 9 else "L16"
-    return web.json_response([{"id": "principale", "name": "Principale", "layout": layout, "slots": selected}])
+    custom = []
+    for view in v.config.get("views", []):
+        slots = [cid if cid in available else None for cid in view.get("slots", [])]
+        if any(slots):
+            custom.append({"id": view["id"], "name": view["name"], "layout": view["layout"], "slots": slots})
+    # Le viste create nel pannello vengono prima: le app aprono la prima della lista.
+    return web.json_response(custom + [{"id": "principale", "name": "Principale", "layout": layout, "slots": selected}])
+
+
+VIEW_LAYOUTS = {"L1": 1, "L2": 2, "L4": 4, "L6": 6, "L7": 7, "L8": 8, "L9": 9, "L10": 10, "L13": 13, "L16": 16}
+
+
+async def set_views(request: web.Request) -> web.Response:
+    """Viste multicamera condivise da tutte le app: [{id, name, layout, slots}]."""
+    v = vision(request)
+    body = await request.json()
+    views = body.get("views") if isinstance(body, dict) else None
+    if not isinstance(views, list) or len(views) > 20:
+        raise web.HTTPBadRequest(text="Elenco viste non valido")
+    clean = []
+    for view in views:
+        if not isinstance(view, dict):
+            raise web.HTTPBadRequest(text="Vista non valida")
+        vid = str(view.get("id", "")).strip()[:40]
+        name = str(view.get("name", "")).strip()[:40]
+        layout = str(view.get("layout", ""))
+        slots = view.get("slots")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", vid) or not name or layout not in VIEW_LAYOUTS                 or not isinstance(slots, list) or len(slots) != VIEW_LAYOUTS[layout]                 or any(s is not None and (not isinstance(s, str) or s not in v.config["cameras"]) for s in slots):
+            raise web.HTTPBadRequest(text="Vista non valida: " + (name or vid))
+        clean.append({"id": vid, "name": name, "layout": layout, "slots": slots})
+    v.config["views"] = clean
+    v.save()
+    return web.json_response({"views": clean})
 
 
 async def nvr_days(request: web.Request) -> web.Response:
@@ -584,6 +616,7 @@ def make_ingress(v: Vision) -> web.Application:
     app.router.add_post("/api/client-key", set_client_key)
     app.router.add_post("/api/view", set_view)
     app.router.add_post("/api/view/order", set_view_order)
+    app.router.add_post("/api/views", set_views)
     app.router.add_get("/api/snapshot/{cid}", snapshot)
     app.router.add_get("/api/live/{cid}", relay_live)
     app.router.add_get("/api/recordings/{cid}", recordings)

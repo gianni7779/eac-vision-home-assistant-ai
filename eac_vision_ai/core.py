@@ -30,7 +30,7 @@ GO_API = "http://127.0.0.1:11984"
 GO_RTSP = "rtsp://127.0.0.1:18554"
 MAX_CAMERAS = 16
 APP_NAME = "EAC Vision AI Home Assistant"
-APP_VERSION = "0.2.12"
+APP_VERSION = "0.2.13"
 FILE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}\.mp4$")
 
 
@@ -131,6 +131,7 @@ class Vision:
         self.config.setdefault("storage_id", "")
         self.config.setdefault("selected", [])
         self.config.setdefault("show_names", True)
+        self.config.setdefault("views", [])
         self.config.setdefault("retention_days", 3)
         self.config.setdefault("max_gb", 0)
         self.config.setdefault("protected_recordings", {})
@@ -762,7 +763,8 @@ class Vision:
                   "max_cameras": MAX_CAMERAS, "retention_days": self.config["retention_days"], "max_gb": self.config["max_gb"],
                   "protected_recordings": self.config.get("protected_recordings", {}),
                   "latency": int(self.config.get("latency", 0) or 0),
-                  "show_names": self.config["show_names"], "selected_order": list(self.config["selected"])}
+                  "show_names": self.config["show_names"], "selected_order": list(self.config["selected"]),
+                  "views": self.config.get("views", [])}
         if include_key:
             result["client_key"] = self.client_key
         return result
