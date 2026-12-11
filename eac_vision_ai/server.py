@@ -173,6 +173,15 @@ async def set_recording_protection(request: web.Request) -> web.Response:
     return web.json_response({"protected_recordings": result})
 
 
+async def nvr_storage(request: web.Request) -> web.Response:
+    """Stato conservazione condiviso con i visori collegati all'NVR."""
+    v = vision(request)
+    return web.json_response(v.storage_status() | {
+        "retention_days": int(v.config.get("retention_days", 3)),
+        "protected_recordings": v.config.get("protected_recordings", {}),
+    })
+
+
 async def set_client_key(request: web.Request) -> web.Response:
     body = await request.json()
     try:
@@ -743,6 +752,8 @@ def make_lan(v: Vision) -> web.Application:
     app.router.add_get("/eacnvr/snapshot", snapshot)
     app.router.add_get("/eacnvr/days", nvr_days)
     app.router.add_get("/eacnvr/segments", nvr_segments)
+    app.router.add_get("/eacnvr/storage", nvr_storage)
+    app.router.add_post("/eacnvr/recordings/protection", set_recording_protection)
     app.router.add_get("/eacnvr/noise", recording_noise)
     app.router.add_get("/eacnvr/recent", nvr_recent)
     app.router.add_get("/eacnvr/file", recording_file)

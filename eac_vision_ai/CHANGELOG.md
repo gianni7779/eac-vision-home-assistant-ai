@@ -1,5 +1,10 @@
 # Novità
 
+## 0.2.24
+
+- Conservazione configurabile fino a 365 giorni e stato storage condiviso con tutti i visori.
+- Protezione dei giorni disponibile via LAN: i giorni protetti non vengono cancellati dalla pulizia automatica.
+
 ## 0.2.23
 
 - Vista NVR L7 predefinita con sette telecamere.
