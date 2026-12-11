@@ -294,7 +294,9 @@ class VisionAI:
         except (OSError, ValueError):
             self.config = {}
         self.config.setdefault("enabled", True)
-        self.config.setdefault("max_cameras", 4)
+        # The detector is sequential and already downsizes each frame. Keep all configured
+        # cameras eligible by default; users can still lower this limit from the AI settings.
+        self.config.setdefault("max_cameras", 16)
         self.config.setdefault("cams", {})
         self.config.setdefault("notify", {})
         self.detector: Detector | None = None

@@ -311,6 +311,7 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
         key = self.vision.client_key
         cams = await (await self.lan.get("/eacnvr/cameras?key=" + key)).json()
         self.assertEqual(cams["cams"][0]["name"], "Ingresso")
+        self.assertTrue(cams["cams"][0]["mjpeg"])
         self.assertFalse(cams["mosaic"])
         views = await (await self.lan.get("/eacnvr/views?key=" + key)).json()
         self.assertEqual(views[0]["slots"], [self.cid])
@@ -502,7 +503,7 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_ai_config_events_and_snapshot(self):
         self.vision.ai = ai.VisionAI(self.vision)
-        self.assertEqual(self.vision.ai.config["max_cameras"], 4)
+        self.assertEqual(self.vision.ai.config["max_cameras"], 16)
         result = await self.ingress.post("/api/ai/config", json={"cam": self.cid, "persona": False, "sensitivity": 2})
         self.assertEqual(result.status, 200)
         self.assertFalse((await result.json())["cams"][self.cid]["labels"]["persona"])

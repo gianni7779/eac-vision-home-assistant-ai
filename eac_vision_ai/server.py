@@ -466,13 +466,55 @@ async def nvr_cameras(request: web.Request) -> web.Response:
     await v.controls.refresh_devices()
     asyncio.create_task(v.controls.probe_all([cid for cid, _ in v.configured()]))
     low = low_streams(request)
-    cams = [{"id": cid, "name": cam.get("name", cid), "sub": cid in low, "snapshot": True, "mjpeg": False,
+    cams = [{"id": cid, "name": cam.get("name", cid), "sub": cid in low, "snapshot": True,
+             # go2rtc decodes the source to MJPEG, so Fire TV can keep every small tile live even
+             # when the camera's main stream is HEVC and the TV has run out of HEVC decoder slots.
+             "mjpeg": cid in v.sources,
              "convert": False, "recorded": cam.get("mode") != "off" and bool(v.storage_root(require_space=False)),
              "recording": cid in v.recorders and v.recorders[cid].returncode is None,
              "online": v.camera_online(cid, cam),
              "recordedAudio": v.recorded_audio(cid), **v.controls.camera_flags(cid)}
             for cid, cam in v.configured()]
     return web.json_response({"name": APP_NAME, "cams": cams, "mosaic": False})
+
+
+async def nvr_mjpeg(request: web.Request) -> web.StreamResponse:
+    """Relay a live MJPEG stream produced by go2rtc for lightweight TV tiles."""
+    v = vision(request)
+    cid = request.query.get("cam", "")
+    if cid not in v.sources:
+        raise web.HTTPNotFound(text="Telecamera non trovata")
+    stream = low_streams(request).get(cid) if request.query.get("sub") == "1" else None
+    stream = stream or cid
+    upstream = None
+    try:
+        upstream = await v.session.get(
+            GO_API + "/api/stream.mjpeg?src=" + quote(stream),
+            timeout=aiohttp.ClientTimeout(total=None),
+        )
+        if upstream.status != 200:
+            upstream.release()
+            raise web.HTTPBadGateway(text="MJPEG non disponibile")
+        response = web.StreamResponse(headers={
+            "Content-Type": upstream.headers.get("Content-Type", "multipart/x-mixed-replace; boundary=frame"),
+            "Cache-Control": "no-store",
+            "Connection": "close",
+        })
+        await response.prepare(request)
+        async for chunk in upstream.content.iter_chunked(64 * 1024):
+            await response.write(chunk)
+        await response.write_eof()
+        return response
+    except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+        raise web.HTTPBadGateway(text="MJPEG non raggiungibile") from exc
+    except asyncio.CancelledError:
+        raise
+    except (ConnectionResetError, BrokenPipeError):
+        # The TV closing a tile is a normal end of a long-lived stream.
+        return web.StreamResponse()
+    finally:
+        if upstream is not None:
+            upstream.release()
 
 
 async def nvr_views(request: web.Request) -> web.Response:
@@ -507,7 +549,10 @@ async def set_views(request: web.Request) -> web.Response:
         name = str(view.get("name", "")).strip()[:40]
         layout = str(view.get("layout", ""))
         slots = view.get("slots")
-        if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", vid) or not name or layout not in VIEW_LAYOUTS                 or not isinstance(slots, list) or len(slots) != VIEW_LAYOUTS[layout]                 or any(s is not None and (not isinstance(s, str) or s not in v.config["cameras"]) for s in slots):
+        bad_slots = not isinstance(slots, list) or any(
+            s is not None and (not isinstance(s, str) or s not in v.config["cameras"]) for s in slots)
+        if (not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", vid) or not name or layout not in VIEW_LAYOUTS
+                or bad_slots or len(slots) != VIEW_LAYOUTS[layout]):
             raise web.HTTPBadRequest(text="Vista non valida: " + (name or vid))
         clean.append({"id": vid, "name": name, "layout": layout, "slots": slots})
     v.config["views"] = clean
@@ -670,6 +715,7 @@ def make_lan(v: Vision) -> web.Application:
     app.router.add_get("/eacnvr/views", nvr_views)
     app.router.add_post("/eacnvr/view/order", nvr_view_order)
     app.router.add_get("/eacnvr/live", relay_live)
+    app.router.add_get("/eacnvr/mjpeg", nvr_mjpeg)
     app.router.add_get("/eacnvr/hls.m3u8", hls)
     app.router.add_get("/eacnvr/hls/{asset}", hls)
     app.router.add_get("/eacnvr/snapshot", snapshot)
