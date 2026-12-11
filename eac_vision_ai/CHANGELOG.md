@@ -1,5 +1,9 @@
 # Novità
 
+## 0.2.20
+
+- Il ripiego MJPEG usa FFmpeg locale sul relay RTSP e viene aperto solo dalla telecamera che non passa il decoder nativo della TV.
+
 ## 0.2.19
 
 - Il live per TV usa il flusso originale per le telecamere compatibili e la conversione MJPEG solo come ripiego per i decoder che non accettano il codec originale.

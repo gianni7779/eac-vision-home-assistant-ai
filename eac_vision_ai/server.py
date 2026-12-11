@@ -479,47 +479,62 @@ async def nvr_cameras(request: web.Request) -> web.Response:
 
 
 async def nvr_mjpeg(request: web.Request) -> web.StreamResponse:
-    """Relay a live MJPEG stream produced by go2rtc for lightweight TV tiles."""
+    """Relay a live MJPEG stream for a decoder fallback tile.
+
+    Keep the normal TV path on the native H264/H265 relay.  Only cameras that
+    fail that path use this small, local conversion; running FFmpeg here is
+    more reliable than asking the embedded go2rtc HTTP MJPEG endpoint to
+    create a nested ffmpeg source for every camera.
+    """
     v = vision(request)
     cid = request.query.get("cam", "")
     if cid not in v.sources:
         raise web.HTTPNotFound(text="Telecamera non trovata")
     stream = low_streams(request).get(cid) if request.query.get("sub") == "1" else None
     stream = stream or cid
-    # Most ONVIF cameras expose H.264/H.265, not MJPEG. Ask go2rtc's FFmpeg
-    # source explicitly for MJPEG so the TV does not consume a hardware decoder.
-    source = f"ffmpeg:{stream}#video=mjpeg"
     height = request.query.get("h", "")
-    resize = f"&height={quote(height)}" if height.isdigit() else ""
-    upstream = None
+    height_i = max(240, min(720, int(height))) if height.isdigit() else 360
+    fps = request.query.get("fps", "")
+    fps_i = max(3, min(10, int(fps))) if fps.isdigit() else 5
+    rtsp = f"rtsp://127.0.0.1:18554/{quote(stream, safe='')}"
+    proc = None
     try:
-        upstream = await v.session.get(
-            GO_API + "/api/stream.mjpeg?src=" + quote(source) + resize,
-            timeout=aiohttp.ClientTimeout(total=None),
+        proc = await asyncio.create_subprocess_exec(
+            FFMPEG, "-hide_banner", "-nostdin", "-loglevel", "error",
+            "-rtsp_transport", "tcp", "-i", rtsp,
+            "-an", "-vf", f"scale=-2:{height_i}", "-r", str(fps_i),
+            "-q:v", "5", "-f", "mjpeg", "pipe:1",
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
         )
-        if upstream.status != 200:
-            upstream.release()
-            raise web.HTTPBadGateway(text="MJPEG non disponibile")
         response = web.StreamResponse(headers={
-            "Content-Type": upstream.headers.get("Content-Type", "multipart/x-mixed-replace; boundary=frame"),
+            "Content-Type": "image/jpeg",
             "Cache-Control": "no-store",
             "Connection": "close",
         })
         await response.prepare(request)
-        async for chunk in upstream.content.iter_chunked(64 * 1024):
+        assert proc.stdout is not None
+        while True:
+            chunk = await proc.stdout.read(64 * 1024)
+            if not chunk:
+                break
             await response.write(chunk)
         await response.write_eof()
+        if proc.returncode not in (None, 0):
+            raise web.HTTPBadGateway(text="MJPEG non disponibile")
         return response
-    except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
-        raise web.HTTPBadGateway(text="MJPEG non raggiungibile") from exc
     except asyncio.CancelledError:
         raise
     except (ConnectionResetError, BrokenPipeError):
         # The TV closing a tile is a normal end of a long-lived stream.
         return web.StreamResponse()
     finally:
-        if upstream is not None:
-            upstream.release()
+        if proc is not None and proc.returncode is None:
+            proc.terminate()
+            try:
+                await asyncio.wait_for(proc.wait(), 2)
+            except asyncio.TimeoutError:
+                proc.kill()
+                await proc.wait()
 
 
 async def nvr_views(request: web.Request) -> web.Response:
