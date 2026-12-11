@@ -496,7 +496,8 @@ async def nvr_mjpeg(request: web.Request) -> web.StreamResponse:
     height_i = max(240, min(720, int(height))) if height.isdigit() else 360
     fps = request.query.get("fps", "")
     fps_i = max(3, min(10, int(fps))) if fps.isdigit() else 5
-    rtsp = f"rtsp://127.0.0.1:18554/{quote(stream, safe='')}"
+    # go2rtc's RTSP server needs the explicit video track on this relay.
+    rtsp = f"rtsp://127.0.0.1:18554/{quote(stream, safe='')}?video"
     proc = None
     try:
         proc = await asyncio.create_subprocess_exec(

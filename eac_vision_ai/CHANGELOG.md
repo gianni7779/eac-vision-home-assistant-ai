@@ -1,5 +1,9 @@
 # Novità
 
+## 0.2.21
+
+- Corretto il percorso RTSP del ripiego MJPEG: il relay ora richiede esplicitamente la traccia video, come il decoder AI.
+
 ## 0.2.20
 
 - Il ripiego MJPEG usa FFmpeg locale sul relay RTSP e viene aperto solo dalla telecamera che non passa il decoder nativo della TV.
