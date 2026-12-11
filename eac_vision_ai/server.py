@@ -265,12 +265,17 @@ async def relay_live(request: web.Request) -> web.WebSocketResponse:
         await upstream.close()
         return client
 
+    last_upstream_data = time.monotonic()
+
     async def pump(source, target, repair=False):
+        nonlocal last_upstream_data
         held = None
         waiting: list[bytes] = []
         async for msg in source:
             if msg.type == WSMsgType.TEXT:
-                await target.send_str(msg.data)
+                await asyncio.wait_for(target.send_str(msg.data), timeout=12)
+                if source is upstream:
+                    last_upstream_data = time.monotonic()
             elif msg.type == WSMsgType.BINARY:
                 data = msg.data
                 if repair and held is None and b"hvcC" in data[:4096]:
@@ -294,20 +299,33 @@ async def relay_live(request: web.Request) -> web.WebSocketResponse:
                             held = hevcfix.fix_init(held, fix)
                     except Exception:
                         pass
-                    await target.send_bytes(held)
+                    await asyncio.wait_for(target.send_bytes(held), timeout=12)
                     for piece in waiting:
-                        await target.send_bytes(piece)
+                        await asyncio.wait_for(target.send_bytes(piece), timeout=12)
+                    if source is upstream:
+                        last_upstream_data = time.monotonic()
                     held, waiting, repair = None, [], False
                     continue
                 elif repair and held is None:
                     repair = False
-                await target.send_bytes(data)
+                await asyncio.wait_for(target.send_bytes(data), timeout=12)
+                if source is upstream:
+                    last_upstream_data = time.monotonic()
             elif msg.type in {WSMsgType.CLOSE, WSMsgType.CLOSED, WSMsgType.ERROR}:
                 break
 
+    async def watchdog():
+        # A dead camera/client must not leave a websocket and its buffer alive forever.
+        # The browser/app will reconnect this one tile; all other clients stay untouched.
+        while True:
+            await asyncio.sleep(5)
+            if time.monotonic() - last_upstream_data > 20:
+                return
+
     # The init segment carries the size announced by the camera; EZVIZ cameras can
     # announce 2560x1440 and send 1920x1080, which Fire TV/iPhone then refuse or paint green.
-    tasks = [asyncio.create_task(pump(client, upstream)), asyncio.create_task(pump(upstream, client, repair=True))]
+    tasks = [asyncio.create_task(pump(client, upstream)), asyncio.create_task(pump(upstream, client, repair=True)),
+             asyncio.create_task(watchdog())]
     done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
     for task in pending:
         task.cancel()

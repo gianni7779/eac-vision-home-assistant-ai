@@ -1,5 +1,10 @@
 # Novità
 
+## 0.2.28
+
+- Live multi-dispositivo più robusto: ogni riquadro riconnette il proprio flusso se WebSocket o decodifica si fermano.
+- Watchdog del relay e profilo secondario leggero nella griglia per Echo Show, tablet, TV e più client contemporanei.
+
 ## 0.2.27
 
 - La vista 7+1 ora lascia vuoto il riquadro in basso a destra con sette camere e lo riempie automaticamente quando viene aggiunta l’ottava.
