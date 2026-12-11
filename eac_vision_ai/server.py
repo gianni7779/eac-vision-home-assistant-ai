@@ -571,6 +571,18 @@ async def nvr_mjpeg(request: web.Request) -> web.StreamResponse:
                 await proc.wait()
 
 
+def primary_camera_order(v, selected):
+    """Puts the user's gate camera in the large first slot on every client."""
+    preferred = next(
+        (cid for cid in selected
+         if str(v.config.get("cameras", {}).get(cid, {}).get("name", "")).strip().casefold() == "cancello grande"),
+        None,
+    )
+    if not preferred:
+        return selected
+    return [preferred] + [cid for cid in selected if cid != preferred]
+
+
 def shared_views(v, configured_views=None):
     """Restituisce la vista principale prima delle viste personalizzate.
 
@@ -579,6 +591,7 @@ def shared_views(v, configured_views=None):
     """
     available = {cid for cid, _ in v.configured()}
     selected = [cid for cid in v.config["selected"] if cid in available][:MAX_CAMERAS]
+    selected = primary_camera_order(v, selected)
     if len(selected) in (7, 8):
         layout, slots = "L8", [*selected] if len(selected) == 8 else [*selected, None]
     else:

@@ -1,5 +1,9 @@
 # Novità
 
+## 0.2.29
+
+- “CANCELLO GRANDE” viene usata come camera grande nella vista principale su tutti i dispositivi.
+
 ## 0.2.28
 
 - Live multi-dispositivo più robusto: ogni riquadro riconnette il proprio flusso se WebSocket o decodifica si fermano.
