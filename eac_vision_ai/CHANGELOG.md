@@ -1,5 +1,10 @@
 # Novità
 
+## 0.2.19
+
+- Il live per TV usa il flusso originale per le telecamere compatibili e la conversione MJPEG solo come ripiego per i decoder che non accettano il codec originale.
+- La griglia Fire TV mantiene le immagini intere e senza etichette tecniche nel riquadro.
+
 ## 0.2.15
 
 - **PTZ delle telecamere EZVIZ di nuovo fluido.** Home Assistant ora rinnova la sessione dell'account EZVIZ con un
