@@ -1,5 +1,10 @@
 # Novità
 
+## 0.2.25
+
+- Interfaccia web aggiornata: vista 7+1 live con sette telecamere, anteprime eventi compatte, zoom nella camera singola e riconnessione automatica del live.
+- Registrazioni web più compatibili: riproduzione con ripiego automatico H.264 per i file HEVC/H.265.
+
 ## 0.2.24
 
 - Conservazione configurabile fino a 365 giorni e stato storage condiviso con tutti i visori.

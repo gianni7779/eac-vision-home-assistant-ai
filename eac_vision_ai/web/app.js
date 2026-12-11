@@ -8,10 +8,11 @@ let reorderMode = false, moveSource = null, savingOrder = false;
 let recordingSegments = [], recordingEvents = [], recordingNoise = [], recordingIndex = -1, pendingSeek = 0, recordingLoad = 0;
 let previewIndex = -1, previewOffset = 0, previewLast = 0, previewDragging = false, previewSecond = 0, skipTimelineClick = false;
 let detailCamId = null, detailPlayer = null, detailCams = [], detailAudioAvailable = false, detailAudioChecked = false, detailAudioOn = false, preferredRecordingCam = null;
+let detailRetryTimer = 0, detailZoom = 1;
 let aiState = null, eventCursor = 0, eventRequest = 0, preferredRecordingDay = null, preferredRecordingSecond = null;
 let eventRetryTimer = 0, eventRetryDeadline = 0;
-let budget = Number(localStorage.getItem('eac-live-budget') || '4');
-if (![4, 8, 16].includes(budget)) budget = 4;
+let budget = Number(localStorage.getItem('eac-live-budget') || '16');
+if (![4, 8, 16].includes(budget)) budget = 16;
 $('live-budget').value = String(budget);
 
 function toast(message) {
@@ -158,12 +159,21 @@ const VIEW_LAYOUTS={
   L13:{cols:4,rows:4,cells:[[1,1,2,2],[0,0,1,1],[1,0,1,1],[2,0,1,1],[3,0,1,1],[0,1,1,1],[3,1,1,1],[0,2,1,1],[3,2,1,1],[0,3,1,1],[1,3,1,1],[2,3,1,1],[3,3,1,1]]}
 };
 function currentView(){const v=(state&&state.views||[])[0];return v&&VIEW_LAYOUTS[v.layout]?v:null}
+function mainLiveView(cams){
+  const saved=currentView();
+  // Con sette telecamere la pagina web usa la stessa griglia 7+1 delle app e TV.
+  if(cams.length===7){
+    const slots=cams.map(cam=>cam.id);
+    return saved&&saved.layout==='L7'&&saved.slots?.length===7?saved:{id:'web-l7',name:'Vista 7+1',layout:'L7',slots};
+  }
+  return saved;
+}
 function renderViewGrid(grid, view){
   const def=VIEW_LAYOUTS[view.layout],box=document.createElement('div');box.className='view-grid';
   box.style.gridTemplateColumns=`repeat(${def.cols},1fr)`;box.style.gridTemplateRows=`repeat(${def.rows},1fr)`;
   def.cells.forEach((c,i)=>{
     const cam=state.cameras.find(x=>x.id===view.slots[i]);
-    const tile=cam?makeTile(cam,i<budget):Object.assign(document.createElement('div'),{className:'tile'});
+    const tile=cam?makeTile(cam,true):Object.assign(document.createElement('div'),{className:'tile'});
     tile.style.gridColumn=(c[0]+1)+' / span '+c[2];tile.style.gridRow=(c[1]+1)+' / span '+c[3];box.append(tile);
   });
   grid.append(box);
@@ -216,7 +226,7 @@ function renderLive(force=false) {
   const grid=$('camera-grid'); grid.replaceChildren();
   $('empty-live').hidden=cams.length>0; grid.hidden=cams.length===0;
   if (!cams.length) return;
-  const view=currentView();
+  const view=mainLiveView(cams);
   if (view) { renderViewGrid(grid, view); return; }
   let offset=0;
   const counts=cameraRows(cams.length),columns=Math.max(...counts);
@@ -231,6 +241,14 @@ function detailStatus(message) {
   $('detail-status').textContent=message;
   $('detail-status').hidden=!message;
 }
+function setDetailZoom(value){
+  detailZoom=Math.max(1,Math.min(4,value));
+  const transform='scale('+detailZoom+')';
+  $('detail-video').style.transform=transform;
+  $('detail-snapshot').style.transform=transform;
+  $('detail-zoom-out').disabled=detailZoom<=1;
+  $('detail-zoom-in').disabled=detailZoom>=4;
+}
 function updateDetailAudioButton() {
   const button=$('detail-audio');
   button.disabled=!detailAudioAvailable;
@@ -239,6 +257,7 @@ function updateDetailAudioButton() {
 }
 function startDetailStream(id, withAudio) {
   if(detailCamId!==id)return;
+  clearTimeout(detailRetryTimer);
   if(detailPlayer){detailPlayer.stop();detailPlayer=null}
   const video=$('detail-video');
   video.pause();video.removeAttribute('src');video.load();video.style.opacity='0';video.muted=true;
@@ -251,6 +270,10 @@ function startDetailStream(id, withAudio) {
       return;
     }
     video.style.opacity='0';detailStatus(message);
+    clearTimeout(detailRetryTimer);
+    // Un distacco momentaneo di go2rtc/HA non deve lasciare la camera grande
+    // ferma su una foto: ricollega il live in modo trasparente.
+    detailRetryTimer=setTimeout(()=>{if(detailCamId===id)startDetailStream(id,false)},1500);
   },{audio:withAudio,onMime:mime=>{
     if(detailCamId!==id||detailPlayer!==player)return;
     detailAudioChecked=true;
@@ -264,6 +287,7 @@ function loadDetailCamera(id) {
   const cam=detailCams.find(item=>item.id===id);
   if(!cam)return;
   detailCamId=id;detailAudioOn=false;detailAudioAvailable=false;detailAudioChecked=false;updateDetailAudioButton();
+  clearTimeout(detailRetryTimer);setDetailZoom(1);
   $('detail-name').textContent=cam.name;
   $('camera-detail').setAttribute('aria-label','Telecamera '+cam.name);
   $('detail-counter').textContent=(detailCams.indexOf(cam)+1)+' / '+detailCams.length;
@@ -371,6 +395,7 @@ function openCameraDetail(id) {
 }
 function closeCameraDetail(resume=true) {
   if(!detailCamId)return;
+  clearTimeout(detailRetryTimer);
   const oldId=detailCamId;
   if(document.fullscreenElement=== $('camera-detail'))document.exitFullscreen().catch(()=>{});
   if(detailPlayer){detailPlayer.stop();detailPlayer=null}
@@ -654,6 +679,8 @@ function playRecording(index, offset=0) {
   $('playback-title').textContent=$('record-day').value+' · '+clockText(clipClock(segment));
   $('player-empty').hidden=true;video.hidden=false;
   updatePlaybackPosition(clipClock(segment)+pendingSeek);
+  video.dataset.recordingUrl=url;
+  video.dataset.convertRetry='0';
   if(video.src===new URL(url,location.href).href&&video.readyState>=1){
     video.currentTime=Math.min(pendingSeek,Math.max(0,video.duration-.1));video.play().catch(()=>{});
   }else{video.src=url;video.load()}
@@ -864,6 +891,9 @@ $('detail-audio').addEventListener('click',()=>{
   const id=detailCamId;
   if(detailAudioOn)video.play().catch(()=>{if(detailCamId===id)detailStatus('Tocca il video per attivare l’audio')});
 });
+$('detail-zoom-out').addEventListener('click',()=>setDetailZoom(detailZoom-.5));
+$('detail-zoom-in').addEventListener('click',()=>setDetailZoom(detailZoom+.5));
+$('detail-zoom-reset').addEventListener('click',()=>setDetailZoom(1));
 $('detail-recordings').addEventListener('click',()=>{if(!detailCamId)return;preferredRecordingCam=detailCamId;closeCameraDetail(false);setPage('recordings')});
 $('detail-fullscreen').addEventListener('click',async()=>{
   try{if(document.fullscreenElement)await document.exitFullscreen();else await $('camera-detail').requestFullscreen()}
@@ -974,6 +1004,14 @@ $('playback').addEventListener('ended',()=>{
 });
 $('playback').addEventListener('error',()=>{
   if(recordingIndex<0)return;
+  // Se il file della telecamera è HEVC/H.265, chiedi una copia H.264 al
+  // registratore: è lo stesso comportamento usato dalle app TV/telefono.
+  if($('playback').dataset.convertRetry!=='1'&&$('playback').dataset.recordingUrl){
+    $('playback').dataset.convertRetry='1';
+    $('playback').src=$('playback').dataset.recordingUrl+'?conv=1';
+    $('playback').load();
+    return;
+  }
   $('player-empty').hidden=false;$('player-empty').querySelector('strong').textContent='Video non riproducibile';
   $('player-empty').querySelector('small').textContent='Aggiorna le registrazioni o scegli un altro orario.';
   $('playback').hidden=true;

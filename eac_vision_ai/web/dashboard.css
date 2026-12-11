@@ -122,9 +122,9 @@ body:not(.live-mode) #topbar { background:#0b1828cc; backdrop-filter:blur(14px);
 .ai-camera-options { display:flex; flex-wrap:wrap; gap:8px 13px; font-size:.8rem; }
 .ai-camera-options label { display:flex; align-items:center; gap:4px; }
 .ai-camera-options select { padding:5px; min-height:30px; }
-.events-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:14px; max-width:1350px; margin:auto; }
-.event-card { overflow:hidden; border:1px solid #2a4a6a; border-radius:15px; background:#10223a; }
-.event-card img { width:100%; aspect-ratio:16/9; object-fit:contain; background:#050b14; display:block; }
+.events-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); gap:14px; max-width:1350px; margin:auto; }
+.event-card { display:grid; grid-template-columns:112px minmax(0,1fr); overflow:hidden; border:1px solid #2a4a6a; border-radius:15px; background:#10223a; }
+.event-card img { width:112px; height:112px; aspect-ratio:1/1; object-fit:contain; background:#050b14; display:block; }
 .event-body { display:flex; flex-direction:column; gap:7px; padding:13px; }
 .event-body small { color:#a7cbde; }
 .event-actions { display:flex; gap:8px; flex-wrap:wrap; }
@@ -187,8 +187,14 @@ body.reorder-mode #camera-grid .tile.move-source, body.reorder-mode #camera-grid
 .camset-row input[type=checkbox] { width:22px; height:22px; }
 .camset-row input[type=range] { width:140px; }
 
-.view-grid { display:grid; gap:5px; flex:1; min-height:0; }
+.view-grid { display:grid; gap:5px; flex:1; min-height:0; min-width:0; }
+.detail-stage img,.detail-stage video { transform-origin:center center; }
 .view-grid .tile { cursor:pointer; }
 .tile-offline { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; padding:12px; text-align:center; color:#c9dcea; font-weight:700; text-shadow:0 2px 5px #000; background:#07111d; }
 
 .latency-help[hidden], #ai-latency-label[hidden] { display:none; }
+@media(max-width:600px) {
+  .events-grid { grid-template-columns:1fr; }
+  .event-card { grid-template-columns:96px minmax(0,1fr); }
+  .event-card img { width:96px; height:96px; }
+}
