@@ -1,5 +1,9 @@
 # Novità
 
+## 0.2.22
+
+- Corretto l'avvio del processo FFmpeg del ripiego MJPEG nel relay del registratore.
+
 ## 0.2.21
 
 - Corretto il percorso RTSP del ripiego MJPEG: il relay ora richiede esplicitamente la traccia video, come il decoder AI.

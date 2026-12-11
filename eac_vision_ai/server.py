@@ -13,7 +13,7 @@ from urllib.parse import quote, urlencode
 import aiohttp
 from aiohttp import WSMsgType, web
 
-from core import APP_NAME, APP_VERSION, FILE_RE, HA_REST, HA_WS, GO_API, MAX_CAMERAS, Vision
+from core import APP_NAME, APP_VERSION, FILE_RE, FFMPEG, HA_REST, HA_WS, GO_API, MAX_CAMERAS, Vision
 import controls
 from ai import VisionAI
 import hevcfix
