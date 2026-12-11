@@ -542,7 +542,8 @@ async def nvr_views(request: web.Request) -> web.Response:
     v = vision(request)
     available = {cid for cid, _ in v.configured()}
     selected = [cid for cid in v.config["selected"] if cid in available][:MAX_CAMERAS]
-    layout = "L4" if len(selected) <= 4 else "L9" if len(selected) <= 9 else "L16"
+    # Con sette telecamere la vista principale è la composizione L7 (1+6).
+    layout = "L7" if len(selected) == 7 else "L4" if len(selected) <= 4 else "L9" if len(selected) <= 9 else "L16"
     custom = []
     for view in v.config.get("views", []):
         slots = [cid if cid in available else None for cid in view.get("slots", [])]

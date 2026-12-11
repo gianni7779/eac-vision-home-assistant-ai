@@ -1,5 +1,11 @@
 # Novità
 
+## 0.2.23
+
+- Vista NVR L7 predefinita con sette telecamere.
+- Rilevamento persone più affidabile per soggetti piccoli o lontani.
+- Pannello AI aggiornato per l'analisi fino a 16 telecamere.
+
 ## 0.2.22
 
 - Corretto l'avvio del processo FFmpeg del ripiego MJPEG nel relay del registratore.

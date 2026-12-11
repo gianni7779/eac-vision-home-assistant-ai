@@ -116,8 +116,8 @@ def moving_in_box(mask: np.ndarray, box: list[float]) -> bool:
 
 
 def relevant_motion(label: str, detection: dict, mask: np.ndarray) -> bool:
-    """Keep low-confidence moving people, but ignore static lookalikes elsewhere."""
-    if label == "veicolo" or (label == "persona" and detection["score"] < .60):
+    """Keep uncertain moving objects, without dropping a real distant person."""
+    if label == "veicolo" or (label == "persona" and detection["score"] < .45):
         return moving_in_box(mask, detection["box"])
     return True
 
@@ -654,7 +654,9 @@ class VisionAI:
                     other["last"] = at
                     absorbed[other_label] += 1
         for label in LABELS:
-            minimum = (.46 if label == "animale" else .50) - shift
+            # Person detection is deliberately a little more permissive: the
+            # two-frame tracker and the second look still filter false positives.
+            minimum = (.46 if label in {"persona", "animale"} else .50) - shift
             matches = [d for index, d in enumerate(detections) if index not in used and d["label"] == label
                        and cfg[label] and d["score"] >= minimum and relevant_motion(label, d, mask)]
             count = len(matches) + absorbed[label]
@@ -689,6 +691,9 @@ class VisionAI:
             track["last_box"] = best["box"]
             if (track["event"] is None and track["hits"] >= 2
                     and (track["motion_seen"] or track["moved"])
+                    # A low-confidence person must either be clearly classified
+                    # or move between boxes; this keeps the fan false-positive
+                    # guard while admitting distant people who actually walk.
                     and (label != "persona" or best["score"] >= .60 or track["moved"])):
                 if best["box"][3] < SMALL_H:
                     seen = self.second_look(frame, best)
