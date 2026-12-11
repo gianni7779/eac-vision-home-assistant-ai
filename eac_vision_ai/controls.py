@@ -32,9 +32,12 @@ FLASH_KEYS = {"flashlight", "light", "white_light", "floodlight", "spotlight", "
 MAX_TALK_BYTES = 3 * 1024 * 1024
 WS_TIMEOUT = 15
 HA_CONFIG = Path(os.environ.get("EAC_HA_CONFIG", "/homeassistant"))
-# Stesse intestazioni del client EZVIZ usato da Home Assistant (pyezvizapi)
-EZ_HEADERS = {"User-Agent": "okhttp/3.12.1", "clientType": "3", "customno": "1000001",
-              "clientNo": "web_site", "clientVersion": "3.6.3.0601", "lang": "en"}
+# Stesse intestazioni del client EZVIZ usato da Home Assistant (pyezvizapi 1.0)
+FEATURE_CODE = "1fc28fa018178a1cd1c091b13b2f9f02"
+EZ_HEADERS = {"featureCode": FEATURE_CODE, "clientType": "3", "osVersion": "", "clientVersion": "", "netType": "WIFI",
+              "customno": "1000001", "ssid": "", "clientNo": "web_site", "appId": "ys7", "language": "en_GB",
+              "lang": "en", "User-Agent": "okhttp/3.12.1"}
+CLOUD_SESSION_SECONDS = 1800    # la sessione del cloud EZVIZ si tiene mezz'ora, poi la si rinnova
 
 
 def _norm(text: str) -> str:
@@ -59,6 +62,7 @@ class Controls:
         self._talk: dict[str, float] = {}
         self._talk_cache: dict[str, tuple[float, str]] = {}
         self._cloud: tuple[float, dict | None] = (0.0, None)
+        self._cloud_session: tuple[float, str] = (0.0, "")
         self._cloud_moving: dict[str, tuple[str, str]] = {}
         self._cloud_stop: dict[str, asyncio.Task] = {}
         self.last_ptz: dict[str, str] = {}
@@ -69,7 +73,8 @@ class Controls:
 
     # ------------------------------------------------------------------ account EZVIZ di Home Assistant (PTZ diretto)
     def ezviz_cloud(self) -> dict | None:
-        """Accesso EZVIZ salvato dall'integrazione di Home Assistant (sola lettura)."""
+        """Accesso EZVIZ salvato dall'integrazione di Home Assistant (sola lettura): indirizzo del cloud, sessione
+        e token di rinnovo. La sessione salvata scade in fretta; il token di rinnovo serve a ottenerne una nuova."""
         path = HA_CONFIG / ".storage" / "core.config_entries"
         try:
             mtime = path.stat().st_mtime
@@ -83,7 +88,8 @@ class Controls:
             for entry in entries:
                 data = entry.get("data") if isinstance(entry, dict) else None
                 if entry.get("domain") == "ezviz" and isinstance(data, dict) and data.get("session_id") and data.get("url"):
-                    found = {"url": str(data["url"]), "session": str(data["session_id"])}
+                    found = {"url": str(data["url"]), "session": str(data.get("session_id") or ""),
+                             "refresh": str(data.get("rf_session_id") or "")}
                     break
         except (OSError, ValueError, AttributeError):
             found = None
@@ -94,20 +100,51 @@ class Controls:
         did = self.ezviz_device_for(cid)
         return self._ezviz_serial(self.devices.get(did, {})) if did else ""
 
-    async def cloud_ptz(self, serial: str, direction: str, action: str) -> None:
+    def _cloud_base(self) -> tuple[str, str]:
         tok = self.ezviz_cloud()
         if not tok or not self.v.session:
             raise RuntimeError("account EZVIZ non letto")
-        url = "https://" + tok["url"] + "/v3/devices/" + quote(serial, safe="") + "/ptzControl"
+        return tok, tok["url"] if "://" in tok["url"] else "https://" + tok["url"]
+
+    async def cloud_session(self, force: bool = False) -> str:
+        """Sessione valida per il cloud EZVIZ: col token di rinnovo salvato da Home Assistant se ne ottiene una
+        nuova, come fa l'integrazione a ogni avvio (la sessione salvata lì è già scaduta)."""
+        if not force and self._cloud_session[1] and time.monotonic() - self._cloud_session[0] < CLOUD_SESSION_SECONDS:
+            return self._cloud_session[1]
+        tok, base = self._cloud_base()
+        if not tok["refresh"]:
+            raise RuntimeError("account EZVIZ senza token di rinnovo")
+        async with self.v.session.put(base + "/v3/apigateway/login",
+                                      data={"refreshSessionId": tok["refresh"], "featureCode": FEATURE_CODE},
+                                      headers=dict(EZ_HEADERS, sessionId=tok["session"]),
+                                      timeout=aiohttp.ClientTimeout(total=10)) as r:
+            body = await r.json(content_type=None)
+        meta, info = (body.get("meta", {}), body.get("sessionInfo") or {}) if isinstance(body, dict) else ({}, {})
+        session = str(info.get("sessionId") or "") if str(meta.get("code", "")) == "200" else ""
+        if not session:
+            raise RuntimeError("EZVIZ " + str(meta.get("code", "")) + " " + str(meta.get("message", ""))[:80])
+        self._cloud_session = (time.monotonic(), session)
+        return session
+
+    async def cloud_ptz(self, serial: str, direction: str, action: str) -> None:
+        _, base = self._cloud_base()
+        url = base + "/v3/devices/" + quote(serial, safe="") + "/ptzControl"
         data = {"command": direction.upper(), "action": action.upper(), "channelNo": "1", "speed": "5",
                 "uuid": str(uuid.uuid4()), "serial": serial}
-        async with self.v.session.put(url, data=data, headers=dict(EZ_HEADERS, sessionId=tok["session"]),
-                                      timeout=aiohttp.ClientTimeout(total=6)) as r:
-            body = await r.json(content_type=None)
-        meta = body.get("meta", {}) if isinstance(body, dict) else {}
-        code = str(meta.get("code", body.get("resultCode", "")) if isinstance(body, dict) else "")
-        if code not in ("200", "0"):
-            raise RuntimeError("EZVIZ " + code + " " + str(meta.get("message", ""))[:80])
+        for attempt in (1, 2):
+            session = await self.cloud_session(force=attempt == 2)
+            async with self.v.session.put(url, data=data, headers=dict(EZ_HEADERS, sessionId=session),
+                                          timeout=aiohttp.ClientTimeout(total=6)) as r:
+                body = await r.json(content_type=None)
+                status = r.status
+            meta = body.get("meta", {}) if isinstance(body, dict) else {}
+            code = str(meta.get("code", body.get("resultCode", "")) if isinstance(body, dict) else "")
+            # sessione scaduta nel frattempo: se ne chiede una nuova e si riprova una volta
+            if status == 401 and attempt == 1:
+                continue
+            if status == 401 or code not in ("200", "0"):
+                raise RuntimeError("EZVIZ " + (code or str(status)) + " " + str(meta.get("message", ""))[:80])
+            return
 
     # ------------------------------------------------------------------ Home Assistant
     async def refresh_devices(self, force: bool = False) -> None:

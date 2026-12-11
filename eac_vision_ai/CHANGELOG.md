@@ -1,5 +1,12 @@
 # Novità
 
+## 0.2.15
+
+- **PTZ delle telecamere EZVIZ di nuovo fluido.** Home Assistant ora rinnova la sessione dell'account EZVIZ con un
+  token: il registratore usava la sessione salvata, ormai scaduta, e il cloud rispondeva "non autorizzato". Con il
+  token di rinnovo se ne ottiene una nuova (come fa l'integrazione a ogni avvio): tenendo premuto la telecamera si
+  muove e si ferma al rilascio. Se il cloud non la raggiunge restano i pulsanti di Home Assistant, un passo per pressione.
+
 ## 0.2.14
 
 - **Audio e video in tempo nelle registrazioni.** Le telecamere consegnano i pacchetti a singhiozzo (fotogrammi a

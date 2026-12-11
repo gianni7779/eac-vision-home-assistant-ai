@@ -1078,6 +1078,65 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
             detector.events()
         self.assertEqual(calls, [])
 
+
+class ControlsPtzTest(unittest.IsolatedAsyncioTestCase):
+    """PTZ diretto sul cloud EZVIZ: la sessione salvata da Home Assistant è scaduta, col token di rinnovo se ne
+    ottiene una nuova (una volta sola) e se scade nel frattempo si rinnova e si riprova."""
+
+    async def test_cloud_ptz_renews_the_session(self):
+        import controls
+        calls, expired = [], [False]
+
+        async def login(request):
+            form = await request.post()
+            calls.append(("login", form.get("refreshSessionId"), request.headers.get("sessionId")))
+            return web.json_response({"meta": {"code": 200}, "sessionInfo": {"sessionId": "NEW", "refreshSessionId": "RF2"}})
+
+        async def ptz(request):
+            form = await request.post()
+            calls.append(("ptz", request.match_info["serial"], request.headers.get("sessionId"), form.get("action")))
+            if request.headers.get("sessionId") != "NEW" or expired[0]:
+                expired[0] = False
+                return web.json_response({"meta": {"code": 401}}, status=401)
+            return web.json_response({"meta": {"code": 200}})
+
+        app = web.Application()
+        app.router.add_put("/v3/apigateway/login", login)
+        app.router.add_put("/v3/devices/{serial}/ptzControl", ptz)
+        client = TestClient(TestServer(app))
+        await client.start_server()
+        self.addAsyncCleanup(client.close)
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / ".storage").mkdir()
+            saved = {"session_id": "OLD", "rf_session_id": "RF1", "url": str(client.make_url("")).rstrip("/")}
+            (Path(tmp) / ".storage" / "core.config_entries").write_text(
+                json.dumps({"data": {"entries": [{"domain": "ezviz", "data": saved}]}}), encoding="utf-8")
+            with patch.object(controls, "HA_CONFIG", Path(tmp)):
+                c = controls.Controls(SimpleNamespace(session=client.session), "", "", "")
+                await c.cloud_ptz("SER1", "up", "start")
+                await c.cloud_ptz("SER1", "up", "stop")
+                # rinnovo col token di Home Assistant (la sessione vecchia nell'intestazione), poi la sessione nuova
+                self.assertEqual(calls, [("login", "RF1", "OLD"), ("ptz", "SER1", "NEW", "START"), ("ptz", "SER1", "NEW", "STOP")])
+                expired[0] = True
+                await c.cloud_ptz("SER1", "down", "start")
+                self.assertEqual(calls[3:], [("ptz", "SER1", "NEW", "START"), ("login", "RF1", "OLD"), ("ptz", "SER1", "NEW", "START")])
+
+    async def test_cloud_ptz_without_renewal_token(self):
+        import controls
+        app = web.Application()
+        client = TestClient(TestServer(app))
+        await client.start_server()
+        self.addAsyncCleanup(client.close)
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / ".storage").mkdir()
+            (Path(tmp) / ".storage" / "core.config_entries").write_text(json.dumps({"data": {"entries": [
+                {"domain": "ezviz", "data": {"session_id": "OLD", "url": str(client.make_url("")).rstrip("/")}}]}}), encoding="utf-8")
+            with patch.object(controls, "HA_CONFIG", Path(tmp)):
+                c = controls.Controls(SimpleNamespace(session=client.session), "", "", "")
+                with self.assertRaisesRegex(RuntimeError, "token di rinnovo"):
+                    await c.cloud_ptz("SER1", "up", "start")
+
+
 if __name__ == "__main__":
     unittest.main()
 
