@@ -100,7 +100,10 @@ async def index(_: web.Request) -> web.Response:
 
 
 async def status(request: web.Request) -> web.Response:
-    return web.json_response(vision(request).status(include_key=True))
+    v = vision(request)
+    result = v.status(include_key=True)
+    result["views"] = shared_views(v, result.get("views", []))
+    return web.json_response(result)
 
 
 async def refresh(request: web.Request) -> web.Response:
@@ -108,7 +111,10 @@ async def refresh(request: web.Request) -> web.Response:
         await vision(request).refresh_ha(registry=True)
     except Exception as exc:
         raise web.HTTPBadGateway(text=str(exc)) from exc
-    return web.json_response(vision(request).status(include_key=True))
+    v = vision(request)
+    result = v.status(include_key=True)
+    result["views"] = shared_views(v, result.get("views", []))
+    return web.json_response(result)
 
 
 async def set_camera(request: web.Request) -> web.Response:
@@ -547,19 +553,35 @@ async def nvr_mjpeg(request: web.Request) -> web.StreamResponse:
                 await proc.wait()
 
 
-async def nvr_views(request: web.Request) -> web.Response:
-    v = vision(request)
+def shared_views(v, configured_views=None):
+    """Restituisce la vista principale prima delle viste personalizzate.
+
+    Con sette telecamere 7+1 significa una camera grande più le sette miniature:
+    la grande è la prima camera ripetuta nel primo slot della L8.
+    """
     available = {cid for cid, _ in v.configured()}
     selected = [cid for cid in v.config["selected"] if cid in available][:MAX_CAMERAS]
-    # Con sette telecamere la vista principale è la composizione L7 (1+6).
-    layout = "L7" if len(selected) == 7 else "L4" if len(selected) <= 4 else "L9" if len(selected) <= 9 else "L16"
+    if len(selected) == 7:
+        layout, slots = "L8", [selected[0], *selected]
+    else:
+        layout = "L4" if len(selected) <= 4 else "L9" if len(selected) <= 9 else "L16"
+        slots = selected
     custom = []
-    for view in v.config.get("views", []):
-        slots = [cid if cid in available else None for cid in view.get("slots", [])]
-        if any(slots):
-            custom.append({"id": view["id"], "name": view["name"], "layout": view["layout"], "slots": slots})
-    # Le viste create nel pannello vengono prima: le app aprono la prima della lista.
-    return web.json_response(custom + [{"id": "principale", "name": "Principale", "layout": layout, "slots": selected}])
+    for view in (configured_views if configured_views is not None else v.config.get("views", [])):
+        if view.get("id") == "principale":
+            continue
+        view_layout = view.get("layout")
+        view_slots = [cid if cid in available else None for cid in view.get("slots", [])]
+        if view_layout in VIEW_LAYOUTS and any(view_slots):
+            custom.append({"id": view["id"], "name": view["name"], "layout": view_layout, "slots": view_slots})
+    primary = {"id": "principale", "name": "Principale 7+1" if len(selected) == 7 else "Principale",
+               "layout": layout, "slots": slots}
+    return [primary] + custom if len(selected) == 7 else custom + [primary]
+
+
+async def nvr_views(request: web.Request) -> web.Response:
+    v = vision(request)
+    return web.json_response(shared_views(v))
 
 
 VIEW_LAYOUTS = {"L1": 1, "L2": 2, "L4": 4, "L6": 6, "L7": 7, "L8": 8, "L9": 9, "L10": 10, "L13": 13, "L16": 16}
@@ -601,9 +623,17 @@ async def nvr_view_order(request: web.Request) -> web.Response:
     ids = [s for s in slots if s is not None]
     if vid == "principale":
         chosen = [cid for cid in v.config["selected"] if cid in v.config["cameras"]][:MAX_CAMERAS]
-        if sorted(ids) != sorted(chosen):
+        is_seven_plus_one = len(chosen) == 7 and len(ids) == 8 and len(set(ids)) == 7 and set(ids) == set(chosen)
+        if is_seven_plus_one:
+            ordered = []
+            for cid in ids:
+                if cid not in ordered:
+                    ordered.append(cid)
+            v.config["selected"] = ordered + [cid for cid in v.config["selected"] if cid not in ordered]
+        elif sorted(ids) != sorted(chosen):
             raise web.HTTPBadRequest(text="Ordine non valido")
-        v.config["selected"] = ids + [cid for cid in v.config["selected"] if cid not in ids]
+        else:
+            v.config["selected"] = ids + [cid for cid in v.config["selected"] if cid not in ids]
     else:
         view = next((x for x in v.config.get("views", []) if x.get("id") == vid), None)
         if view is None:
