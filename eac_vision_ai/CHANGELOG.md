@@ -1,8 +1,12 @@
 # Novità
 
+## 0.2.27
+
+- La vista 7+1 ora lascia vuoto il riquadro in basso a destra con sette camere e lo riempie automaticamente quando viene aggiunta l’ottava.
+
 ## 0.2.26
 
-- Vista principale reale 7+1: una camera grande più tutte e sette le camere, condivisa con HA, tablet, iPhone, Android TV e Fire TV.
+- Vista principale reale 7+1: una camera grande, sei miniature e il riquadro vuoto in basso a destra; l’ottava camera lo riempie automaticamente.
 - Zoom della camera singola con trascinamento mouse/touch, pinch a due dita, rotella e doppio tocco; il movimento resta nei bordi dell’immagine.
 
 ## 0.2.25

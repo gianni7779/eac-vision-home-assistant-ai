@@ -556,13 +556,13 @@ async def nvr_mjpeg(request: web.Request) -> web.StreamResponse:
 def shared_views(v, configured_views=None):
     """Restituisce la vista principale prima delle viste personalizzate.
 
-    Con sette telecamere 7+1 significa una camera grande più le sette miniature:
-    la grande è la prima camera ripetuta nel primo slot della L8.
+    Con sette telecamere 7+1 significa una camera grande, sei miniature
+    aggiuntive e l’ottavo riquadro vuoto in basso a destra della L8.
     """
     available = {cid for cid, _ in v.configured()}
     selected = [cid for cid in v.config["selected"] if cid in available][:MAX_CAMERAS]
-    if len(selected) == 7:
-        layout, slots = "L8", [selected[0], *selected]
+    if len(selected) in (7, 8):
+        layout, slots = "L8", [*selected] if len(selected) == 8 else [*selected, None]
     else:
         layout = "L4" if len(selected) <= 4 else "L9" if len(selected) <= 9 else "L16"
         slots = selected
@@ -574,9 +574,9 @@ def shared_views(v, configured_views=None):
         view_slots = [cid if cid in available else None for cid in view.get("slots", [])]
         if view_layout in VIEW_LAYOUTS and any(view_slots):
             custom.append({"id": view["id"], "name": view["name"], "layout": view_layout, "slots": view_slots})
-    primary = {"id": "principale", "name": "Principale 7+1" if len(selected) == 7 else "Principale",
+    primary = {"id": "principale", "name": "Principale 7+1" if len(selected) in (7, 8) else "Principale",
                "layout": layout, "slots": slots}
-    return [primary] + custom if len(selected) == 7 else custom + [primary]
+    return [primary] + custom if len(selected) in (7, 8) else custom + [primary]
 
 
 async def nvr_views(request: web.Request) -> web.Response:

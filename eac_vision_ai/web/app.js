@@ -162,9 +162,9 @@ const VIEW_LAYOUTS={
 function currentView(){const v=(state&&state.views||[])[0];return v&&VIEW_LAYOUTS[v.layout]?v:null}
 function mainLiveView(cams){
   const saved=currentView();
-  // 7+1 = una camera grande più tutte e sette le camere nelle miniature (L8).
-  if(cams.length===7){
-    const slots=[cams[0].id,...cams.map(cam=>cam.id)];
+  // 7+1 = sette camere e il riquadro vuoto in basso a destra (L8).
+  if(cams.length===7||cams.length===8){
+    const slots=cams.map(cam=>cam.id);if(cams.length===7)slots.push(null);
     return saved&&saved.layout==='L8'&&saved.slots?.length===8?saved:{id:'web-l8',name:'Vista 7+1',layout:'L8',slots};
   }
   return saved;
