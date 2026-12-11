@@ -486,10 +486,15 @@ async def nvr_mjpeg(request: web.Request) -> web.StreamResponse:
         raise web.HTTPNotFound(text="Telecamera non trovata")
     stream = low_streams(request).get(cid) if request.query.get("sub") == "1" else None
     stream = stream or cid
+    # Most ONVIF cameras expose H.264/H.265, not MJPEG. Ask go2rtc's FFmpeg
+    # source explicitly for MJPEG so the TV does not consume a hardware decoder.
+    source = f"ffmpeg:{stream}#video=mjpeg"
+    height = request.query.get("h", "")
+    resize = f"&height={quote(height)}" if height.isdigit() else ""
     upstream = None
     try:
         upstream = await v.session.get(
-            GO_API + "/api/stream.mjpeg?src=" + quote(stream),
+            GO_API + "/api/stream.mjpeg?src=" + quote(source) + resize,
             timeout=aiohttp.ClientTimeout(total=None),
         )
         if upstream.status != 200:
