@@ -515,6 +515,31 @@ async def set_views(request: web.Request) -> web.Response:
     return web.json_response({"views": clean})
 
 
+async def nvr_view_order(request: web.Request) -> web.Response:
+    """Le app spostano le telecamere nella vista condivisa: {id, slots}, con le stesse telecamere di prima."""
+    v = vision(request)
+    body = await request.json()
+    vid, slots = (body.get("id"), body.get("slots")) if isinstance(body, dict) else (None, None)
+    if not isinstance(vid, str) or not isinstance(slots, list) or any(s is not None and not isinstance(s, str) for s in slots):
+        raise web.HTTPBadRequest(text="Ordine non valido")
+    ids = [s for s in slots if s is not None]
+    if vid == "principale":
+        chosen = [cid for cid in v.config["selected"] if cid in v.config["cameras"]][:MAX_CAMERAS]
+        if sorted(ids) != sorted(chosen):
+            raise web.HTTPBadRequest(text="Ordine non valido")
+        v.config["selected"] = ids + [cid for cid in v.config["selected"] if cid not in ids]
+    else:
+        view = next((x for x in v.config.get("views", []) if x.get("id") == vid), None)
+        if view is None:
+            raise web.HTTPNotFound(text="Vista non trovata")
+        current = [cid if cid in v.config["cameras"] else None for cid in view.get("slots", [])]
+        if len(slots) != len(current) or sorted(ids) != sorted(c for c in current if c is not None):
+            raise web.HTTPBadRequest(text="Ordine non valido")
+        view["slots"] = slots
+    v.save()
+    return web.json_response({"ok": True})
+
+
 async def nvr_days(request: web.Request) -> web.Response:
     return web.json_response(vision(request).days(cid_of(request)))
 
@@ -643,6 +668,7 @@ def make_lan(v: Vision) -> web.Application:
     app.router.add_get("/eacnvr/info", nvr_info)
     app.router.add_get("/eacnvr/cameras", nvr_cameras)
     app.router.add_get("/eacnvr/views", nvr_views)
+    app.router.add_post("/eacnvr/view/order", nvr_view_order)
     app.router.add_get("/eacnvr/live", relay_live)
     app.router.add_get("/eacnvr/hls.m3u8", hls)
     app.router.add_get("/eacnvr/hls/{asset}", hls)

@@ -94,6 +94,42 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.status, 400)
             self.assertEqual(self.vision.config["selected"], order)
 
+    async def test_apps_can_move_cameras_in_the_shared_view(self):
+        extra = []
+        for entity, name in (("camera.back", "Retro"), ("camera.side", "Lato")):
+            cid = core.camera_id(entity)
+            self.vision.config["cameras"][cid] = {"entity_id": entity, "name": name, "mode": "off"}
+            self.vision.sources[cid] = "onvif://" + entity
+            self.vision.discovered.append({"id": cid, "entity_id": entity, "name": name})
+            self.vision.config["selected"].append(cid)
+            extra.append(cid)
+        second, third = extra
+        self.vision.config["views"] = [{"id": "principale_7", "name": "Principale", "layout": "L7",
+                                        "slots": [self.cid, second, third, None, None, None, None]}]
+        self.vision.save()
+        key = self.vision.client_key
+        path = "/eacnvr/view/order?key=" + key
+        # si possono solo scambiare le stesse telecamere della vista
+        for bad in ([second, third], [second, third, self.cid, "unknown", None, None, None], [second, third, self.cid, None, None, None]):
+            response = await self.lan.post(path, json={"id": "principale_7", "slots": bad})
+            self.assertEqual(response.status, 400)
+        response = await self.lan.post(path, json={"id": "nope", "slots": [third, second, self.cid, None, None, None, None]})
+        self.assertEqual(response.status, 404)
+        moved = [third, None, self.cid, second, None, None, None]
+        response = await self.lan.post(path, json={"id": "principale_7", "slots": moved})
+        self.assertEqual(response.status, 200, await response.text())
+        views = await (await self.lan.get("/eacnvr/views?key=" + key)).json()
+        self.assertEqual(views[0]["slots"], moved)
+        # anche la vista principale (quella automatica): segue l'ordine delle telecamere scelte
+        response = await self.lan.post(path, json={"id": "principale", "slots": [second, third, self.cid]})
+        self.assertEqual(response.status, 200, await response.text())
+        self.assertEqual(self.vision.config["selected"], [second, third, self.cid])
+        self.assertEqual((await (await self.lan.get("/eacnvr/views?key=" + key)).json())[1]["slots"], [second, third, self.cid])
+        # senza la chiave non si cambia niente
+        response = await self.lan.post("/eacnvr/view/order", json={"id": "principale_7", "slots": [self.cid, second, third]})
+        self.assertEqual(response.status, 403)
+        self.assertEqual(self.vision.config["views"][0]["slots"], moved)
+
     async def test_ai_settings_endpoint_requires_client_key(self):
         path = "/eacnvr/ai/config"
         body = {"cam": self.cid, "veicolo": False}

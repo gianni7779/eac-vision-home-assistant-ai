@@ -6,6 +6,8 @@
   token: il registratore usava la sessione salvata, ormai scaduta, e il cloud rispondeva "non autorizzato". Con il
   token di rinnovo se ne ottiene una nuova (come fa l'integrazione a ogni avvio): tenendo premuto la telecamera si
   muove e si ferma al rilascio. Se il cloud non la raggiunge restano i pulsanti di Home Assistant, un passo per pressione.
+- Le app possono spostare le telecamere nella vista condivisa (dalla Fire TV: OK tenuto premuto su una telecamera →
+  Sposta): l'ordine nuovo arriva a tutti i dispositivi collegati.
 
 ## 0.2.14
 
