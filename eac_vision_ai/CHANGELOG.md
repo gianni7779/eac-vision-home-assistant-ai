@@ -1,5 +1,9 @@
 # Novità
 
+## 0.2.30
+
+- Riconosciuta correttamente la camera `CANCELLO GRANDE` anche quando Home Assistant aggiunge il suffisso del profilo (`mainStream`): torna sempre nel riquadro grande della vista principale.
+
 ## 0.2.29
 
 - “CANCELLO GRANDE” viene usata come camera grande nella vista principale su tutti i dispositivi.

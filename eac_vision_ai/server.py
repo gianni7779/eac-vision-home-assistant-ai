@@ -575,7 +575,8 @@ def primary_camera_order(v, selected):
     """Puts the user's gate camera in the large first slot on every client."""
     preferred = next(
         (cid for cid in selected
-         if str(v.config.get("cameras", {}).get(cid, {}).get("name", "")).strip().casefold() == "cancello grande"),
+         if str(v.config.get("cameras", {}).get(cid, {}).get("name", "")).strip().casefold() == "cancello grande"
+         or str(v.config.get("cameras", {}).get(cid, {}).get("name", "")).strip().casefold().startswith("cancello grande ")),
         None,
     )
     if not preferred:

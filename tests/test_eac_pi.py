@@ -94,6 +94,16 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.status, 400)
             self.assertEqual(self.vision.config["selected"], order)
 
+    async def test_cancello_grande_mainstream_is_primary(self):
+        gate = core.camera_id("camera.gate")
+        self.vision.config["cameras"][gate] = {
+            "entity_id": "camera.gate",
+            "name": "CANCELLO GRANDE mainStream",
+            "mode": "continuous",
+        }
+        order = [self.cid, gate]
+        self.assertEqual(server.primary_camera_order(self.vision, order), [gate, self.cid])
+
     async def test_apps_can_move_cameras_in_the_shared_view(self):
         extra = []
         for entity, name in (("camera.back", "Retro"), ("camera.side", "Lato")):
