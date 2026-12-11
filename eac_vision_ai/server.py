@@ -784,6 +784,7 @@ def make_ingress(v: Vision) -> web.Application:
     app.router.add_post("/api/views", set_views)
     app.router.add_get("/api/snapshot/{cid}", snapshot)
     app.router.add_get("/api/live/{cid}", relay_live)
+    app.router.add_get("/api/mjpeg", nvr_mjpeg)
     app.router.add_get("/api/recordings/{cid}", recordings)
     app.router.add_get("/api/noise/{cid}", recording_noise)
     app.router.add_get("/api/days/{cid}", recording_days)

@@ -192,10 +192,27 @@ function makeTile(cam, live) {
     const video=document.createElement('video'); video.autoplay=true; video.muted=true; video.playsInline=true; video.style.opacity='0';
     video.addEventListener('playing',()=>{video.style.opacity='1'});
     tile.append(video);
+    const mjpeg=document.createElement('img'); mjpeg.className='live-fallback'; mjpeg.alt=''; mjpeg.draggable=false; mjpeg.hidden=true; tile.append(mjpeg);
     const error=document.createElement('div'); error.className='tile-error'; error.hidden=true; tile.append(error);
-    const player=new MsePlayer(video, cam.id, message => { error.textContent=message+' · riconnessione…'; error.hidden=false; video.style.display='none'; }, {sub:true});
+    let fallbackTimer=0;
+    const startMjpegFallback=message => {
+      if (mjpeg.src) return;
+      video.style.display='none'; image.style.display='none';
+      error.textContent=message+' · live alternativo…'; error.hidden=false;
+      mjpeg.src=apiUrl('api/mjpeg?cam='+encodeURIComponent(cam.id)+'&sub=1&h=360&fps=5&t='+Date.now()); mjpeg.hidden=false;
+    };
+    mjpeg.addEventListener('load',()=>{error.hidden=true;error.textContent='';image.style.display='none';mjpeg.hidden=false});
+    mjpeg.addEventListener('error',()=>{
+      mjpeg.hidden=true;image.style.display='';error.textContent='Live non disponibile · nuova prova…';error.hidden=false;
+      clearTimeout(fallbackTimer);fallbackTimer=setTimeout(()=>{mjpeg.removeAttribute('src');startMjpegFallback('Riconnessione')},3000);
+    });
+    let player;
+    player=new MsePlayer(video, cam.id, message => {
+      player.stop();
+      startMjpegFallback(message);
+    }, {sub:true});
     players.push(player); player.start();
-    video.addEventListener('playing',()=>{video.style.display='';error.hidden=true;error.textContent=''});
+    video.addEventListener('playing',()=>{mjpeg.hidden=true;mjpeg.removeAttribute('src');video.style.display='';error.hidden=true;error.textContent=''});
   }
   }
   const shade=document.createElement('div'); shade.className='tile-shade';

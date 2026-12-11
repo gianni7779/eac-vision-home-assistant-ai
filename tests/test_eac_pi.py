@@ -104,6 +104,10 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
         order = [self.cid, gate]
         self.assertEqual(server.primary_camera_order(self.vision, order), [gate, self.cid])
 
+    async def test_ingress_mjpeg_fallback_rejects_unknown_camera(self):
+        response = await self.ingress.get("/api/mjpeg?cam=unknown")
+        self.assertEqual(response.status, 404)
+
     async def test_apps_can_move_cameras_in_the_shared_view(self):
         extra = []
         for entity, name in (("camera.back", "Retro"), ("camera.side", "Lato")):

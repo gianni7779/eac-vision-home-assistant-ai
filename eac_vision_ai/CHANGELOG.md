@@ -1,5 +1,9 @@
 # Novità
 
+## 0.2.31
+
+- Nella vista web locale di Home Assistant, se l’Echo Show non accetta il decoder MSE di un riquadro, quel riquadro passa automaticamente al live MJPEG invece di restare su una snapshot.
+
 ## 0.2.30
 
 - Riconosciuta correttamente la camera `CANCELLO GRANDE` anche quando Home Assistant aggiunge il suffisso del profilo (`mainStream`): torna sempre nel riquadro grande della vista principale.
