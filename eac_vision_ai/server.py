@@ -24,6 +24,8 @@ VISION_KEY = web.AppKey("vision", Vision)
 HLS_STREAMS: dict[str, str] = {}             # HLS session id -> go2rtc stream
 HEVC_FIXES: dict[str, tuple[float, dict | None]] = {}
 MSE_CODECS = "hvc1.1.6.L153.B0,avc1.640029,avc1.64002A,avc1.640033,mp4a.40.2"
+WEB_SESSION_COOKIE = "eac_vision_web"
+WEB_SESSIONS: set[str] = set()
 
 
 def vision(request: web.Request) -> Vision:
@@ -51,9 +53,15 @@ def cid_of(request: web.Request) -> str:
 
 @web.middleware
 async def ingress_only(request: web.Request, handler):
-    if os.environ.get("EAC_DEV") != "1" and request.remote not in {"172.30.32.2", "::ffff:172.30.32.2"}:
-        raise web.HTTPForbidden(text="Accesso solo tramite Home Assistant")
-    response = await handler(request)
+    ha_ingress = os.environ.get("EAC_DEV") == "1" or request.remote in {"172.30.32.2", "::ffff:172.30.32.2"}
+    public = request.path == "/" or request.path.startswith("/web/") or request.path == "/api/login"
+    session = request.cookies.get(WEB_SESSION_COOKIE, "")
+    if not ha_ingress and not public and session not in WEB_SESSIONS:
+        response = web.json_response({"error": "Accesso richiesto"}, status=401)
+    elif not ha_ingress and request.path == "/" and session not in WEB_SESSIONS:
+        response = web.FileResponse(HERE / "web" / "login.html")
+    else:
+        response = await handler(request)
     response.headers["Cache-Control"] = "no-store"
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["X-Content-Type-Options"] = "nosniff"
@@ -97,6 +105,22 @@ async def ezviz_list(request: web.Request) -> web.Response:
 
 async def index(_: web.Request) -> web.Response:
     return web.FileResponse(HERE / "web" / "index.html")
+
+
+async def web_login(request: web.Request) -> web.Response:
+    try:
+        body = await request.json()
+    except (TypeError, ValueError):
+        body = {}
+    key = str(body.get("key", "")).strip()
+    if not secrets.compare_digest(key, vision(request).client_key):
+        return web.json_response({"error": "Codice di accesso errato"}, status=401)
+    token = secrets.token_urlsafe(32)
+    WEB_SESSIONS.add(token)
+    response = web.json_response({"ok": True})
+    response.set_cookie(WEB_SESSION_COOKIE, token, max_age=30 * 24 * 3600,
+                        httponly=True, samesite="Lax", path="/")
+    return response
 
 
 async def status(request: web.Request) -> web.Response:
@@ -771,6 +795,7 @@ def make_ingress(v: Vision) -> web.Application:
         v.controls = controls.Controls(v, HA_REST, HA_WS, GO_API)
     app.router.add_get("/", index)
     app.router.add_static("/web", HERE / "web", show_index=False)
+    app.router.add_post("/api/login", web_login)
     app.router.add_get("/api/status", status)
     app.router.add_post("/api/refresh", refresh)
     app.router.add_post("/api/cameras/{cid}", set_camera)

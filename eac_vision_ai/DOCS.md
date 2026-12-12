@@ -10,6 +10,6 @@ Per l'archivio scegli una cartella già esistente sotto `/media`. Le nuove insta
 
 Nelle impostazioni trovi anche uso di CPU/memoria del servizio, spazio usato dai video, codice per collegare PC/TV/telefono modificabile e interruttore per togliere i nomi delle camere dalla griglia live. Se cambi il codice, aggiornalo nei client già collegati.
 
-Per usare i client fuori casa con Tailscale, installa Tailscale sia sul mini PC HA sia sul dispositivo da cui guardi; inserisci nell'app l'IP Tailscale `100.x.y.z` del mini PC, porta 8767 e il codice client. DuckDNS da solo apre Home Assistant ma non inoltra l'API NVR: serve un proxy HTTPS che inoltri `/eacnvr/` e i WebSocket. Non pubblicare la porta 8767 direttamente su Internet.
+Per usare i client fuori casa con Tailscale, installa Tailscale sia sul mini PC HA sia sul dispositivo da cui guardi; inserisci nell'app l'IP Tailscale `100.x.y.z` del mini PC, porta 8767 e il codice client. Nella rete locale puoi anche aprire la dashboard web direttamente su `http://IP_DI_HOME_ASSISTANT:8099`: inserisci lo stesso codice delle app e si apre EAC Vision senza passare dal pannello HA. DuckDNS da solo apre Home Assistant ma non inoltra l'API NVR: serve un proxy HTTPS che inoltri `/eacnvr/` e i WebSocket. Non pubblicare le porte 8099/8767 direttamente su Internet.
 
 Questa edizione è separata da quella senza AI per Raspberry Pi. Le due app hanno dati di configurazione separati. Evita di registrare le stesse camere con entrambe sullo stesso Home Assistant.

@@ -1,6 +1,6 @@
 name: EAC Vision AI Home Assistant
 slug: eac_vision_ai
-version: "0.2.32"
+version: "0.2.33"
 description: Registrazione ONVIF e rilevamento AI di persone, veicoli e animali per mini PC
 arch:
   - amd64
@@ -21,7 +21,9 @@ map:
     read_only: false
 ports:
   8767/tcp: 8767
+  8099/tcp: 8099
 ports_description:
   8767/tcp: Client EAC Vision nella rete locale
+  8099/tcp: Dashboard web EAC Vision nella rete locale
 options: {}
 schema: {}

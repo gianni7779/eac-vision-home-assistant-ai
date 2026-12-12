@@ -651,6 +651,7 @@ function stopRecordingPlayback() {
   $('player-empty').querySelector('strong').textContent='Pronto per la riproduzione';
   $('player-empty').querySelector('small').textContent='Seleziona un orario sulla barra per iniziare.';
   $('playback-title').textContent='Scegli un orario';
+  $('record-time').value='';
   recordingIndex=-1;pendingSeek=0;
   $('timeline-marker').hidden=true;$('timeline-clock').textContent='--:--:--';
   $('record-timeline').setAttribute('aria-valuenow','0');
@@ -672,6 +673,7 @@ function updatePlaybackPosition(seconds) {
   $('timeline-marker').hidden=false;
   $('timeline-marker').style.left=(at/86400*100)+'%';
   $('timeline-clock').textContent=clockText(at,true);
+  if(document.activeElement!==$('record-time'))$('record-time').value=clockText(at,true);
   $('record-timeline').setAttribute('aria-valuenow',String(Math.floor(at/60)));
   $('record-timeline').setAttribute('aria-valuetext',clockText(at));
   const hour=Math.floor(at/3600);
@@ -788,6 +790,17 @@ function previewRecording(seconds){
 function timelineSecond(event){
   const rect=$('record-timeline').getBoundingClientRect();
   return Math.max(0,Math.min(86399,(event.clientX-rect.left)/rect.width*86400));
+}
+function exactRecordingSecond(){
+  const value=$('record-time').value.trim(),match=/^(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(value);
+  if(!match)return null;
+  const hour=Number(match[1]),minute=Number(match[2]),second=Number(match[3]||0);
+  return hour<24&&minute<60&&second<60?hour*3600+minute*60+second:null;
+}
+function seekExactRecordingTime(){
+  const second=exactRecordingSecond();
+  if(second==null){toast('Inserisci un orario valido nel formato HH:MM:SS');return}
+  seekRecording(second);
 }
 async function loadRecordings() {
   if(!state)return;
@@ -1047,6 +1060,7 @@ $('show-camera-names').addEventListener('change',async event=>{
   catch(error){event.target.checked=!event.target.checked;toast(error.message)}
 });
 $('record-cam').addEventListener('change',loadRecordings);$('record-day').addEventListener('change',loadSegments);$('record-refresh').addEventListener('click',loadRecordings);
+$('record-go-time').addEventListener('click',seekExactRecordingTime);$('record-time').addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();seekExactRecordingTime()}});
 $('record-protect').addEventListener('click',()=>{const cid=$('record-cam').value,day=$('record-day').value;if(cid&&day)saveRecordingProtection(cid,day,!((state?.protected_recordings?.[cid]||[]).includes(day)))});
 for(const [id,step] of [['record-prev',1],['record-next',-1]])$(id).addEventListener('click',()=>{
   const select=$('record-day'),next=select.selectedIndex+step;

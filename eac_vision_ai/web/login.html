@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Accedi · EAC Vision</title>
+  <style>
+    :root{color-scheme:dark;font-family:system-ui,-apple-system,Segoe UI,sans-serif;background:#050b14;color:#f5fbff}
+    *{box-sizing:border-box}body{min-height:100vh;margin:0;display:grid;place-items:center;padding:24px;background:radial-gradient(circle at 50% 20%,#123852,#050b14 62%)}
+    main{width:min(430px,100%);padding:34px;border:1px solid #2d5068;border-radius:22px;background:#0d1d30eF;box-shadow:0 24px 80px #0009;text-align:center}
+    img{width:72px;height:72px;border-radius:18px;margin-bottom:12px}h1{margin:0;color:#40cfff;font-size:26px}p{color:#a9c1d1;line-height:1.5}label{display:block;text-align:left;color:#dcecf5;font-weight:700;font-size:14px;margin:24px 0 8px}input{width:100%;padding:14px;border:1px solid #3b5d73;border-radius:11px;background:#071322;color:#fff;font-size:17px;letter-spacing:1px}button{width:100%;margin-top:16px;padding:14px;border:0;border-radius:11px;background:#35cfff;color:#062136;font-weight:800;font-size:16px;cursor:pointer}button:disabled{opacity:.6}#error{min-height:22px;margin-top:14px;color:#ffb5b5;font-size:14px}
+  </style>
+</head>
+<body><main><img src="web/icon.png" alt=""><h1>EAC Vision</h1><p>Inserisci il codice delle app mostrato nelle impostazioni di EAC Vision su Home Assistant.</p><form id="login"><label for="key">Codice di accesso</label><input id="key" type="password" autocomplete="current-password" required autofocus><button>Accedi</button><div id="error" role="alert"></div></form></main>
+<script>
+const form=document.getElementById('login'),key=document.getElementById('key'),error=document.getElementById('error');
+form.addEventListener('submit',async event=>{event.preventDefault();error.textContent='';form.querySelector('button').disabled=true;try{const response=await fetch('api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({key:key.value})});if(!response.ok){const body=await response.json().catch(()=>({}));throw new Error(body.error||'Codice non valido')}location.replace('./')}catch(exception){error.textContent=exception.message;form.querySelector('button').disabled=false}});
+</script>
+</body></html>

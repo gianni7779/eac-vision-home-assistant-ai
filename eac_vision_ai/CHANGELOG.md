@@ -1,5 +1,10 @@
 # Novità
 
+## 0.2.33
+
+- Aggiunta dashboard web EAC Vision diretta nella rete locale su porta 8099, protetta dal codice delle app e senza passare dall'interfaccia di Home Assistant.
+- Nelle registrazioni è possibile inserire l'orario preciso fino ai secondi.
+
 ## 0.2.32
 
 - Corretto il live web su Echo Show: il refresh delle snapshot non interrompe più i fallback MJPEG dopo 30 secondi e il retry riparte davvero quando il flusso si chiude.
