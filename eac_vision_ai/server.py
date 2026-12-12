@@ -565,17 +565,43 @@ async def nvr_mjpeg(request: web.Request) -> web.StreamResponse:
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
         )
         response = web.StreamResponse(headers={
-            "Content-Type": "image/jpeg",
-            "Cache-Control": "no-store",
+            # Echo Show e alcuni browser non mostrano una sequenza JPEG grezza
+            # dichiarata come image/jpeg: vogliono il framing MJPEG completo.
+            "Content-Type": "multipart/x-mixed-replace; boundary=frame",
+            "Cache-Control": "no-store, no-cache, must-revalidate",
+            "Pragma": "no-cache",
             "Connection": "close",
         })
         await response.prepare(request)
         assert proc.stdout is not None
+        buffer = bytearray()
         while True:
             chunk = await proc.stdout.read(64 * 1024)
             if not chunk:
                 break
-            await response.write(chunk)
+            buffer.extend(chunk)
+            while True:
+                start = buffer.find(b"\xff\xd8")
+                if start < 0:
+                    # Conserva solo il possibile inizio di un marker diviso
+                    # tra due letture del processo FFmpeg.
+                    if len(buffer) > 1:
+                        del buffer[:-1]
+                    break
+                if start:
+                    del buffer[:start]
+                end = buffer.find(b"\xff\xd9", 2)
+                if end < 0:
+                    break
+                frame = bytes(buffer[:end + 2])
+                del buffer[:end + 2]
+                await response.write(
+                    b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                    + str(len(frame)).encode("ascii")
+                    + b"\r\n\r\n"
+                    + frame
+                    + b"\r\n"
+                )
         await response.write_eof()
         if proc.returncode not in (None, 0):
             raise web.HTTPBadGateway(text="MJPEG non disponibile")

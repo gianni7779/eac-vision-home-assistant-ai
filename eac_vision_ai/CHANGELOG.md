@@ -1,5 +1,10 @@
 # Novità
 
+## 0.2.34
+
+- Corretto il live alternativo per Echo Show: il relay ora invia un MJPEG multipart valido, evitando il riquadro grigio quando una telecamera non accetta il decoder MSE.
+- Durante la riconnessione resta visibile l'ultima snapshot invece di lasciare il riquadro vuoto.
+
 ## 0.2.33
 
 - Aggiunta dashboard web EAC Vision diretta nella rete locale su porta 8099, protetta dal codice delle app e senza passare dall'interfaccia di Home Assistant.

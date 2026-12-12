@@ -199,7 +199,9 @@ function makeTile(cam, live) {
       // Controlla l'attributo reale: dopo removeAttribute('src'), la proprietà
       // .src può comunque risolvere all'URL della pagina e bloccare il retry.
       if (mjpeg.getAttribute('src')) return;
-      video.style.display='none'; image.style.display='none';
+      // Durante l'avvio del relay lascia visibile l'ultima snapshot: Echo Show
+      // altrimenti mostra un riquadro grigio finché il primo frame MJPEG arriva.
+      video.style.display='none'; image.style.display='';
       error.textContent=message+' · live alternativo…'; error.hidden=false;
       mjpeg.src=apiUrl('api/mjpeg?cam='+encodeURIComponent(cam.id)+'&sub=1&h=360&fps=5&t='+Date.now()); mjpeg.hidden=false;
     };
