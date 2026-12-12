@@ -60,6 +60,15 @@ body:not(.live-mode) #topbar { background:#0b1828cc; backdrop-filter:blur(14px);
 #player-empty strong { color:#ecf8ff; }
 #player-empty small { font-size:.8rem; }
 .timeline-panel { padding:20px; }
+.record-events { padding:20px; margin-top:14px; }
+.record-events h2 { margin:6px 0 0; font-size:1.15rem; }
+.record-events-list { display:flex; flex-wrap:wrap; gap:9px; margin-top:14px; }
+.record-event-button { display:flex; align-items:center; gap:9px; min-height:46px; padding:8px 12px; border:1px solid #2a4a6a; border-radius:11px; background:#0b1828; color:var(--text); cursor:pointer; }
+.record-event-button:hover,.record-event-button:focus-visible { border-color:var(--cyan); background:#18314d; }
+.record-event-button small { color:#a7cbde; font-variant-numeric:tabular-nums; }
+.record-event-icon { font-size:.8rem; color:#ffae35; }
+.record-event-icon.animale { color:#70df7c; }
+.record-event-icon.veicolo { color:#bc91ff; }
 .timeline-heading { display:flex; justify-content:space-between; align-items:center; gap:12px; }
 .timeline-heading h2 { font-size:1.25rem; margin:6px 0 0; }
 #timeline-clock { font-size:1.5rem; font-variant-numeric:tabular-nums; }

@@ -1,5 +1,9 @@
 # Novità
 
+## 0.2.36
+
+- Nella schermata Registrazioni di HA/web compare l'elenco dei singoli eventi AI: toccandone uno si apre il filmato circa 5 secondi prima del rilevamento.
+
 ## 0.2.35
 
 - I marker colorati della timeline registrazioni nella dashboard HA/web sono cliccabili e aprono direttamente l'orario del rilevamento.
