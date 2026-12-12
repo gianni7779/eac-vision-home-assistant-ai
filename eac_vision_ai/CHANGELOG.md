@@ -1,5 +1,10 @@
 # Novità
 
+## 0.2.35
+
+- I marker colorati della timeline registrazioni nella dashboard HA/web sono cliccabili e aprono direttamente l'orario del rilevamento.
+- La riproduzione web precarica il clip successivo per ridurre il nero durante il passaggio tra segmenti.
+
 ## 0.2.34
 
 - Corretto il live alternativo per Echo Show: il relay ora invia un MJPEG multipart valido, evitando il riquadro grigio quando una telecamera non accetta il decoder MSE.
