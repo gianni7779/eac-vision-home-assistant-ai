@@ -187,7 +187,7 @@ function makeTile(cam, live) {
   if (offline) {
     const note=document.createElement('div'); note.className='tile-offline'; note.textContent='Telecamera offline'; tile.append(note);
   } else {
-  const image = document.createElement('img'); image.alt=''; image.loading='lazy'; image.draggable=false; image.src=apiUrl('api/snapshot/'+encodeURIComponent(cam.id)+'?t='+Date.now()); tile.append(image);
+  const image = document.createElement('img'); image.className='tile-snapshot'; image.alt=''; image.loading='lazy'; image.draggable=false; image.src=apiUrl('api/snapshot/'+encodeURIComponent(cam.id)+'?t='+Date.now()); tile.append(image);
   if (live) {
     const video=document.createElement('video'); video.autoplay=true; video.muted=true; video.playsInline=true; video.style.opacity='0';
     video.addEventListener('playing',()=>{video.style.opacity='1'});
@@ -196,7 +196,9 @@ function makeTile(cam, live) {
     const error=document.createElement('div'); error.className='tile-error'; error.hidden=true; tile.append(error);
     let fallbackTimer=0;
     const startMjpegFallback=message => {
-      if (mjpeg.src) return;
+      // Controlla l'attributo reale: dopo removeAttribute('src'), la proprietà
+      // .src può comunque risolvere all'URL della pagina e bloccare il retry.
+      if (mjpeg.getAttribute('src')) return;
       video.style.display='none'; image.style.display='none';
       error.textContent=message+' · live alternativo…'; error.hidden=false;
       mjpeg.src=apiUrl('api/mjpeg?cam='+encodeURIComponent(cam.id)+'&sub=1&h=360&fps=5&t='+Date.now()); mjpeg.hidden=false;
@@ -1119,7 +1121,7 @@ $('playback').addEventListener('error',()=>{
 document.querySelectorAll('[data-jump]').forEach(el=>el.addEventListener('click',()=>$((el.dataset.jump)).scrollIntoView({behavior:'smooth',block:'start'})));
 document.addEventListener('mousemove',showControls);document.addEventListener('touchstart',event=>{if(event.touches[0]&&event.touches[0].clientY<85)showControls()},{passive:true});
 window.addEventListener('resize',()=>{clampDetailPan();applyDetailTransform();if(page==='live')renderLive(true)});
-setPage(['live','recordings','events','settings'].includes(new URLSearchParams(location.search).get('page'))?new URLSearchParams(location.search).get('page'):'live');update();setInterval(update,10000);setInterval(()=>{if(page==='live')for(const image of document.querySelectorAll('.tile img'))image.src=image.src.replace(/([?&])t=\d+/, '$1t='+Date.now())},30000);
+setPage(['live','recordings','events','settings'].includes(new URLSearchParams(location.search).get('page'))?new URLSearchParams(location.search).get('page'):'live');update();setInterval(update,10000);setInterval(()=>{if(page==='live')for(const image of document.querySelectorAll('.tile-snapshot'))image.src=image.src.replace(/([?&])t=\d+/, '$1t='+Date.now())},30000);
 setInterval(loadNoise,30000);
 
 /* Avviso a schermo dei rilevamenti: card in basso a destra con la foto; il tocco apre il live della camera. */

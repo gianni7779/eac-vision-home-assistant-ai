@@ -1,5 +1,9 @@
 # Novità
 
+## 0.2.32
+
+- Corretto il live web su Echo Show: il refresh delle snapshot non interrompe più i fallback MJPEG dopo 30 secondi e il retry riparte davvero quando il flusso si chiude.
+
 ## 0.2.31
 
 - Nella vista web locale di Home Assistant, se l’Echo Show non accetta il decoder MSE di un riquadro, quel riquadro passa automaticamente al live MJPEG invece di restare su una snapshot.
