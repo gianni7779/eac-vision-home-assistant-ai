@@ -1,5 +1,9 @@
 # Novità
 
+## 0.2.38
+
+- Registrazioni nel pannello web: niente più lampo nero ogni 30 s al passaggio da uno spezzone al successivo (resta l'ultimo fotogramma finché parte il file nuovo), a qualunque velocità.
+
 ## 0.2.37
 
 - AI: una persona evidente che si muove apre l'evento già alla prima analisi (la persona vicina che passa in 2 secondi davanti alla camera non viene più persa).

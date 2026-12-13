@@ -1150,8 +1150,19 @@ $('record-zoom-reset').addEventListener('click',()=>setRecordingZoom(1));
 $('playback').addEventListener('timeupdate',()=>{
   if(recordingIndex>=0)updatePlaybackPosition(clipClock(recordingSegments[recordingIndex])+$('playback').currentTime);
 });
+// Fermo immagine tra uno spezzone e l'altro: l'ultimo fotogramma resta disegnato finché il nuovo file
+// non mostra l'immagine (prima ogni 30 s compariva un lampo nero, a qualunque velocità).
+let holdTimer=0;
+function holdPlaybackFrame(){
+  const video=$('playback');if(video.readyState<2||!video.videoWidth)return;
+  let c=$('playback-hold');
+  if(!c){c=document.createElement('canvas');c.id='playback-hold';c.style.cssText='position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none;z-index:1';video.insertAdjacentElement('afterend',c);if(getComputedStyle(video.parentElement).position==='static')video.parentElement.style.position='relative'}
+  try{c.width=video.videoWidth;c.height=video.videoHeight;c.getContext('2d').drawImage(video,0,0,c.width,c.height);c.style.transform=video.style.transform||'';c.hidden=false;releasePlaybackHold(5000)}catch{c.hidden=true}
+}
+function releasePlaybackHold(delay=0){clearTimeout(holdTimer);holdTimer=setTimeout(()=>{const c=$('playback-hold');if(c)c.hidden=true},delay)}
+$('playback').addEventListener('playing',()=>releasePlaybackHold(150));
 $('playback').addEventListener('ended',()=>{
-  if(recordingIndex+1<recordingSegments.length)playRecording(recordingIndex+1);
+  if(recordingIndex+1<recordingSegments.length){holdPlaybackFrame();playRecording(recordingIndex+1)}
   else toast('Fine delle registrazioni disponibili');
 });
 $('playback').addEventListener('error',()=>{
