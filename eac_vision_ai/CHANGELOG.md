@@ -1,5 +1,14 @@
 # Novità
 
+## 0.2.37
+
+- AI: una persona evidente che si muove apre l'evento già alla prima analisi (la persona vicina che passa in 2 secondi davanti alla camera non viene più persa).
+- AI: la camera con un possibile oggetto da confermare viene analizzata per prima; la seconda conferma può arrivare fino a 6 s dopo l'ultima vista (prima 4 s dall'inizio), utile con molte camere sullo stesso mini PC.
+- AI: una persona non viene più "assorbita" da un evento veicolo in corso; auto/moto/bici sovrapposte a una persona (tipico di notte all'infrarosso) non creano eventi veicolo; ogni veicolo ha un secondo sguardo ingrandito prima dell'evento e se è una persona diventa evento persona.
+- AI: un cambio di quasi tutta l'immagine (persona proprio davanti, infrarosso) fa guardare più spesso per 2 s. Consumo invariato: stesso modello, stesse analisi.
+- Sirena: se nella camera il suono dell'allarme è "silenzioso" (lampeggiava soltanto) viene portato a "intenso" per la durata dell'allarme e poi rimesso com'era.
+- PTZ: avvio e stop della stessa camera in fila, nel registratore e nel pannello web: con un tocco breve la camera non gira più per 25 s.
+
 ## 0.2.36
 
 - Nella schermata Registrazioni di HA/web compare l'elenco dei singoli eventi AI: toccandone uno si apre il filmato circa 5 secondi prima del rilevamento.

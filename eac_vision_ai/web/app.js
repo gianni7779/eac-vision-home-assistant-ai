@@ -369,9 +369,17 @@ async function loadDetailQuick(id){
   detailQuick=null;renderDetailQuick();
   try{const q=await request(camApi('controls',id));if(detailCamId===id){detailQuick=q;renderDetailQuick()}}catch{}
 }
-async function ptzMove(dir,action){
-  if(!detailCamId)return;
-  try{await request(camApi('ptz',detailCamId,'dir='+dir+'&action='+action),{method:'POST'})}catch(error){toast(error.message)}
+// I comandi PTZ partono in fila: lo stop non può mai superare l'avvio (prima, con un tocco breve,
+// lo stop arrivava prima e la camera continuava a girare). Un tocco breve = piccolo passo.
+let ptzQueue=Promise.resolve(),ptzStartedAt=0;
+function ptzMove(dir,action){
+  const cam=detailCamId;if(!cam)return ptzQueue;
+  ptzQueue=ptzQueue.then(async()=>{
+    if(action==='stop'){const held=Date.now()-ptzStartedAt;if(held<250)await new Promise(r=>setTimeout(r,250-held))}
+    else ptzStartedAt=Date.now();
+    try{await request(camApi('ptz',cam,'dir='+dir+'&action='+action),{method:'POST'})}catch(error){toast(error.message)}
+  });
+  return ptzQueue;
 }
 async function toggleDetailLight(){
   if(!detailCamId)return;const id=detailCamId,on=!(detailQuick&&detailQuick.lightOn);
@@ -985,9 +993,9 @@ $('detail-settings').addEventListener('click',()=>{if(detailCamId)openCamSetting
 $('camset-close').addEventListener('click',()=>$('camset-dialog').close());
 for(const b of document.querySelectorAll('#detail-ptz button')){
   const dir=b.dataset.dir;
-  const start=e=>{e.preventDefault();if(ptzActive)return;ptzActive=dir;b.classList.add('pressed');ptzMove(dir,'start')};
+  const start=e=>{e.preventDefault();if(ptzActive)return;if(e.pointerId!=null)try{b.setPointerCapture(e.pointerId)}catch{}ptzActive=dir;b.classList.add('pressed');ptzMove(dir,'start')};
   const stop=()=>{if(ptzActive!==dir)return;ptzActive='';b.classList.remove('pressed');ptzMove(dir,'stop')};
-  b.addEventListener('pointerdown',start);b.addEventListener('pointerup',stop);b.addEventListener('pointerleave',stop);b.addEventListener('pointercancel',stop);
+  b.addEventListener('pointerdown',start);b.addEventListener('pointerup',stop);b.addEventListener('lostpointercapture',stop);b.addEventListener('pointercancel',stop);b.addEventListener('contextmenu',e=>e.preventDefault());
   b.addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&!e.repeat)start(e)});b.addEventListener('keyup',e=>{if(e.key==='Enter'||e.key===' ')stop()});
 }
 $('detail-audio').addEventListener('click',()=>{
@@ -1201,3 +1209,5 @@ async function pollDetections(){
 setInterval(pollDetections,10000);pollDetections();
 $('detection-toast').checked=detectionToastEnabled();
 $('detection-toast').addEventListener('change',event=>{localStorage.setItem('eac-detection-toast',event.target.checked?'1':'0');if(!event.target.checked)hideDetectionToast()});
+// finestra o scheda abbandonata con un tasto PTZ premuto: si ferma subito
+window.addEventListener('blur',()=>{if(!ptzActive)return;const d=ptzActive;ptzActive='';for(const b of document.querySelectorAll('#detail-ptz button.pressed'))b.classList.remove('pressed');ptzMove(d,'stop')});

@@ -59,6 +59,9 @@ class Controls:
         self.devices_at = 0.0
         self._lock = asyncio.Lock()
         self._ptz: dict[str, asyncio.Task] = {}
+        self._ptz_locks: dict[str, asyncio.Lock] = {}
+        self._siren_restore: dict[str, list] = {}
+        self.last_siren: dict[str, str] = {}
         self._talk: dict[str, float] = {}
         self._talk_cache: dict[str, tuple[float, str]] = {}
         self._cloud: tuple[float, dict | None] = (0.0, None)
@@ -305,6 +308,14 @@ class Controls:
                 "ezviz": self.ezviz_device_for(cid) != ""}
 
     async def ptz(self, cid: str, direction: str, action: str) -> None:
+        # Avvio e stop della stessa camera uno dopo l'altro, nell'ordine di arrivo: con un tocco breve lo
+        # stop arrivava mentre l'avvio verso il cloud EZVIZ era ancora in corso, veniva ignorato e la camera
+        # continuava a girare fino al fermo di sicurezza (25 s).
+        lock = self._ptz_locks.setdefault(cid, asyncio.Lock())
+        async with lock:
+            await self._ptz_locked(cid, direction, action)
+
+    async def _ptz_locked(self, cid: str, direction: str, action: str) -> None:
         q = self.quick(cid)
         button = q["ptz"].get(direction)
         if not button:
@@ -338,7 +349,7 @@ class Controls:
 
                 async def safety():          # se l'app perde il rilascio, si ferma da sola
                     try:
-                        await asyncio.sleep(25)
+                        await asyncio.sleep(20)
                         if self._cloud_moving.pop(cid, None):
                             await self.cloud_ptz(serial, direction, "stop")
                     except (asyncio.CancelledError, Exception):
@@ -359,11 +370,55 @@ class Controls:
                 pass
         self._ptz[cid] = asyncio.create_task(repeat())
 
+    def _alarm_sound_select(self, cid: str) -> str:
+        """Selettore EZVIZ "suono dell'allarme" (soft / intensive / silent) della telecamera."""
+        for e in self.entities_for(cid):
+            entity = e["entity_id"]
+            if not entity.startswith("select."):
+                continue
+            key = self._key(e)
+            if "alarm_sound" in key or entity.endswith("_alarm_sound_mode") or "suono_allarme" in entity:
+                return entity
+        return ""
+
     async def siren(self, cid: str, on: bool) -> None:
         entity = self.quick(cid)["siren"]
         if not entity:
             raise web.HTTPNotFound(text="Sirena non disponibile per questa telecamera")
+        mode_entity = self._alarm_sound_select(cid)
+        pending = self._siren_restore.get(cid)       # [scadenza, modo precedente, task]
+        if on and pending:
+            pending[0] = time.monotonic() + 70          # allarme ripetuto: si allunga solo il ripristino
+        elif on and mode_entity:
+            # La sirena EZVIZ usa il suono dell'allarme impostato nella camera: se è "silenzioso" la camera
+            # lampeggia soltanto. Per il tempo dell'allarme lo si porta a "intenso", poi torna com'era
+            # (così il rilevamento della camera non inizia a suonare da solo).
+            mode = str(self.v.states.get(mode_entity, {}).get("state", ""))
+            if mode.lower() in ("silent", "silenzioso", "0", "off"):
+                await self.call("select", "select_option", {"entity_id": mode_entity, "option": "intensive"})
+                self.v.states.setdefault(mode_entity, {})["state"] = "intensive"
+                self.last_siren[cid] = "suono allarme era '" + mode + "': portato a intenso"
+                await asyncio.sleep(1.0)
+                slot = [time.monotonic() + 70, mode, None]
+
+                async def back():
+                    while time.monotonic() < slot[0]:   # la sirena EZVIZ si spegne da sola dopo circa un minuto
+                        await asyncio.sleep(min(2.0, max(0.1, slot[0] - time.monotonic())))
+                    self._siren_restore.pop(cid, None)
+                    try:
+                        await self.call("select", "select_option", {"entity_id": mode_entity, "option": slot[1]})
+                        self.v.states.setdefault(mode_entity, {})["state"] = slot[1]
+                    except Exception as exc:
+                        self.last_siren[cid] = "ripristino suono allarme non riuscito: " + str(exc)[:100]
+                slot[2] = asyncio.create_task(back())
+                self._siren_restore[cid] = slot
+            else:
+                self.last_siren[cid] = "suono allarme: " + (mode or "sconosciuto")
+        elif on:
+            self.last_siren[cid] = "nessun selettore del suono allarme in Home Assistant"
         await self.call("siren", "turn_on" if on else "turn_off", {"entity_id": entity})
+        if not on and pending:
+            pending[0] = time.monotonic() + 2           # spenta a mano: il suono torna subito com'era
 
     async def light(self, cid: str, on: bool) -> None:
         entity = self.quick(cid)["light"]
@@ -614,7 +669,7 @@ async def audio_guard_loop(c: "Controls") -> None:
 
 
 async def diagnostics(c: "Controls") -> dict:
-    out = {"ezviz_cloud": bool(c.ezviz_cloud()), "ptz": c.last_ptz, "streams": {}, "talk": {k: v[1] for k, v in c._talk_cache.items()}}
+    out = {"ezviz_cloud": bool(c.ezviz_cloud()), "ptz": c.last_ptz, "siren": c.last_siren, "streams": {}, "talk": {k: v[1] for k, v in c._talk_cache.items()}}
     try:
         async with c.v.session.get(c.go_api + "/api/streams") as r:
             info = await r.json(content_type=None)

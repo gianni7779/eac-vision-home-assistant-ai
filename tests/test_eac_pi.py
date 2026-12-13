@@ -228,6 +228,83 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
                             [{"label": "persona", "score": .50, "box": [x, .1, .2, .7]}])
         self.assertEqual(len(detector.events()), 1)
 
+    def fresh_detector(self):
+        self.vision.ai = ai.VisionAI(self.vision)
+        detector = self.vision.ai
+        detector.runtime[self.cid] = {"counts": dict.fromkeys(ai.LABELS, 0), "tracks": {}}
+        detector.second_look = lambda frame, det: det
+        return detector
+
+    async def test_clear_person_close_to_camera_opens_event_at_first_look(self):
+        # 13 dicembre, Entrata 01:33: persona vicina vista una volta sola perche' la camera veniva
+        # analizzata ogni ~3 s. Una persona evidente che si muove apre l'evento subito.
+        detector = self.fresh_detector()
+        mask = np.ones((90, 160), dtype=bool)
+        at = int(time.time() * 1000)
+        detector.follow(self.cid, np.zeros((360, 640, 3), np.uint8), mask, at,
+                        [{"label": "persona", "score": .78, "box": [.3, .05, .25, .9], "cls": 0}])
+        self.assertEqual([e["label"] for e in detector.events()], ["persona"])
+
+    async def test_second_confirmation_can_arrive_after_four_seconds(self):
+        detector = self.fresh_detector()
+        mask = np.ones((90, 160), dtype=bool)
+        at = int(time.time() * 1000)
+        for index, x in enumerate((.2, .3)):
+            detector.follow(self.cid, np.zeros((360, 640, 3), np.uint8), mask, at + index * 4500,
+                            [{"label": "persona", "score": .62, "box": [x, .1, .2, .7], "cls": 0}])
+        self.assertEqual(len(detector.events()), 1)
+
+    async def test_person_is_not_swallowed_by_running_vehicle_event(self):
+        detector = self.fresh_detector()
+        mask = np.ones((90, 160), dtype=bool)
+        frame = np.zeros((360, 640, 3), np.uint8)
+        at = int(time.time() * 1000)
+        for index, x in enumerate((.20, .26, .32)):
+            detector.follow(self.cid, frame, mask, at + index * 400,
+                            [{"label": "veicolo", "score": .8, "box": [x, .4, .4, .3], "cls": 2}])
+        self.assertEqual([e["label"] for e in detector.events()], ["veicolo"])
+        for index, x in enumerate((.40, .44, .48)):
+            detector.follow(self.cid, frame, mask, at + 2000 + index * 400,
+                            [{"label": "persona", "score": .66, "box": [x, .2, .1, .5], "cls": 0}])
+        self.assertEqual(sorted(e["label"] for e in detector.events()), ["persona", "veicolo"])
+
+    async def test_person_seen_also_as_vehicle_is_only_a_person(self):
+        person = {"label": "persona", "score": .55, "box": [.40, .20, .10, .55], "cls": 0}
+        motorbike = {"label": "veicolo", "score": .60, "box": [.39, .35, .13, .40], "cls": 3}
+        car_shape = {"label": "veicolo", "score": .58, "box": [.395, .21, .11, .52], "cls": 2}
+        parked_car = {"label": "veicolo", "score": .8, "box": [.70, .50, .25, .20], "cls": 2}
+        kept = ai.prefer_people([person, motorbike, car_shape, parked_car])
+        self.assertEqual(kept, [person, parked_car])
+        detector = self.fresh_detector()
+        mask = np.ones((90, 160), dtype=bool)
+        at = int(time.time() * 1000)
+        for index, x in enumerate((.40, .43, .46)):
+            detector.follow(self.cid, np.zeros((360, 640, 3), np.uint8), mask, at + index * 400,
+                            [{**person, "box": [x, .2, .1, .55]}, {**car_shape, "box": [x - .005, .21, .11, .52]}])
+        self.assertEqual([e["label"] for e in detector.events()], ["persona"])
+
+    async def test_close_look_turns_night_vehicle_into_person(self):
+        det = {"label": "veicolo", "score": .55, "box": [.4, .2, .1, .5], "cls": 2}
+        near = [{"label": "veicolo", "score": .5, "box": [.4, .2, .1, .5]},
+                {"label": "persona", "score": .6, "box": [.41, .2, .09, .5]}]
+        self.assertEqual(ai.pick_verified(det, near)["label"], "persona")
+        wide_car = {"label": "veicolo", "score": .8, "box": [.3, .4, .4, .3], "cls": 2}
+        near = [{"label": "veicolo", "score": .8, "box": [.3, .4, .4, .3]},
+                {"label": "persona", "score": .3, "box": [.35, .4, .05, .2]}]
+        self.assertEqual(ai.pick_verified(wide_car, near)["label"], "veicolo")
+
+    async def test_camera_with_object_to_confirm_is_analysed_first(self):
+        detector = self.fresh_detector()
+        frame = np.zeros((360, 640, 3), np.uint8)
+        mask = np.zeros((90, 160), dtype=bool)
+        detector.runtime["other"] = {"counts": dict.fromkeys(ai.LABELS, 0), "tracks": {}}
+        detector.pending = {"other": (frame, mask, 1000, False), self.cid: (frame, mask, 2000, False)}
+        self.assertEqual(detector.next_pending(), "other")
+        detector.runtime[self.cid]["tracks"]["persona"] = {"hits": 1, "event": None}
+        self.assertEqual(detector.next_pending(), self.cid)
+        detector.runtime[self.cid]["tracks"]["persona"]["hits"] = 6
+        self.assertEqual(detector.next_pending(), "other")
+
     async def test_quiet_camera_is_sampled_without_alerting_on_static_person(self):
         ffmpeg_args = ai.ai_ffmpeg_args("rtsp://127.0.0.1/example")
         self.assertIn("fps=3", ffmpeg_args[ffmpeg_args.index("-vf") + 1])
@@ -539,8 +616,9 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
         motion = np.ones((90, 160), dtype=bool)
         person = [{"label": "persona", "score": .88, "box": [.2, .1, .3, .7]}]
         at = int(time.time() * 1000)
+        # persona evidente che si muove: evento gia' alla prima analisi, la seconda non ne crea un altro
         detector.follow(self.cid, frame, motion, at, person)
-        self.assertEqual(detector.events(), [])
+        self.assertEqual(len(detector.events()), 1)
         detector.follow(self.cid, frame, motion, at + 400, person)
         self.assertEqual(len(detector.events()), 1)
         self.assertEqual(detector.events()[0]["label"], "persona")
@@ -1171,6 +1249,50 @@ class ControlsPtzTest(unittest.IsolatedAsyncioTestCase):
                 expired[0] = True
                 await c.cloud_ptz("SER1", "down", "start")
                 self.assertEqual(calls[3:], [("ptz", "SER1", "NEW", "START"), ("login", "RF1", "OLD"), ("ptz", "SER1", "NEW", "START")])
+
+    async def test_quick_tap_stop_is_not_lost_while_start_is_running(self):
+        # Web: tocco breve su PTZ. Lo stop arrivava mentre l'avvio verso il cloud era in corso e veniva
+        # ignorato: la camera girava fino al fermo di sicurezza.
+        import controls
+        c = controls.Controls(SimpleNamespace(session=None, token="t", states={}, registry=[]), "", "", "")
+        sent = []
+
+        async def slow_cloud(serial, direction, action):
+            if action == "start":
+                await asyncio.sleep(.2)
+            sent.append(action)
+        c.cloud_ptz = slow_cloud
+        c.quick = lambda cid: {"ptz": {d: "button.x_" + d for d in controls.PTZ_DIRS}, "siren": "", "light": ""}
+        c.ezviz_serial_for = lambda cid: "SER1"
+        c.ezviz_cloud = lambda: {"url": "x"}
+        start = asyncio.create_task(c.ptz("cam_a", "down", "start"))
+        await asyncio.sleep(.01)
+        await c.ptz("cam_a", "down", "stop")
+        await start
+        self.assertEqual(sent, ["start", "stop"])
+        self.assertNotIn("cam_a", c._cloud_moving)
+        for task in c._cloud_stop.values():
+            task.cancel()
+
+    async def test_siren_sounds_even_when_camera_alarm_sound_is_silent(self):
+        import controls
+        states = {"select.entrata_alarm_sound_mode": {"state": "silent"}, "siren.entrata": {"state": "off"}}
+        c = controls.Controls(SimpleNamespace(session=None, token="t", states=states, registry=[]), "", "", "")
+        calls = []
+
+        async def call(domain, service, data):
+            calls.append((domain, service, data.get("option")))
+        c.call = call
+        c.quick = lambda cid: {"siren": "siren.entrata", "light": "", "ptz": {}}
+        c.entities_for = lambda cid: [{"entity_id": "select.entrata_alarm_sound_mode", "translation_key": "alarm_sound_mode"},
+                                      {"entity_id": "siren.entrata"}]
+        await c.siren("cam_e", True)
+        self.assertEqual(calls, [("select", "select_option", "intensive"), ("siren", "turn_on", None)])
+        task = c._siren_restore["cam_e"][2]
+        await c.siren("cam_e", False)
+        # spenta a mano: il suono dell'allarme torna com'era (entro un paio di secondi)
+        await asyncio.wait_for(task, timeout=6)
+        self.assertEqual(calls[-1], ("select", "select_option", "silent"))
 
     async def test_cloud_ptz_without_renewal_token(self):
         import controls

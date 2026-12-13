@@ -229,6 +229,7 @@ class Detector:
                 continue
             x, y = x + sx, y + sy
             detections.append({"label": CLASSES[int(cls[best[i]])], "score": float(confidence[i]),
+                               "cls": int(cls[best[i]]),
                                "box": [float(x / full_w), float(y / full_h), float(bw / full_w), float(bh / full_h)]})
         keep = []
         for det in sorted(detections, key=lambda item: item["score"], reverse=True):
@@ -260,7 +261,52 @@ def pick_verified(det: dict, near: list[dict]) -> dict | None:
     animal = next((d for d in near if d["label"] == "animale"), None)
     if animal and best["label"] == "persona" and animal["score"] >= best["score"] * .6:
         best = animal
+    # A "vehicle" that from close up is a person (night, infrared, someone walking) is a person.
+    person = next((d for d in near if d["label"] == "persona"), None)
+    if person and det["label"] == "veicolo" and best["label"] == "veicolo" and person["score"] >= .45 \
+            and (person["score"] >= best["score"] * .6 or tall(det["box"]) > .9):
+        best = person
     return best if best["score"] >= (.6 if best["label"] == "persona" else .4) else None
+
+
+def tall(box: list[float], frame_ratio: float = 16 / 9) -> float:
+    """Height/width of the box in pixels (a standing person is about 2, a car well below 1)."""
+    return box[3] / max(1e-6, box[2] * frame_ratio)
+
+
+def covered(inner: list[float], outer: list[float]) -> float:
+    """How much of [inner] lies inside [outer] (0..1)."""
+    x1, y1 = max(inner[0], outer[0]), max(inner[1], outer[1])
+    x2, y2 = min(inner[0] + inner[2], outer[0] + outer[2]), min(inner[1] + inner[3], outer[1] + outer[3])
+    area = inner[2] * inner[3]
+    return max(0.0, x2 - x1) * max(0.0, y2 - y1) / area if area > 0 else 0.0
+
+
+def prefer_people(detections: list[dict]) -> list[dict]:
+    """Una persona non diventa mai un veicolo. Di notte (infrarosso) il modello piccolo vede spesso la stessa
+    persona anche come auto/moto/bici: il "veicolo" sopra una persona si scarta. Bici e moto sopra una persona
+    sono la persona che le guida."""
+    people = [d for d in detections if d["label"] == "persona"]
+    if not people:
+        return detections
+    out = []
+    for det in detections:
+        if det["label"] == "veicolo":
+            drop = False
+            for person in people:
+                overlap = iou(det["box"], person["box"])
+                if det.get("cls") in (1, 3) and (overlap > .2 or covered(person["box"], det["box"]) > .5):
+                    drop = True
+                elif overlap > .45 and tall(det["box"]) > .9:
+                    drop = True
+                elif covered(det["box"], person["box"]) > .7:
+                    drop = True              # "veicolo" piccolo dentro una persona: è un pezzo della persona
+                if drop:
+                    break
+            if drop:
+                continue
+        out.append(det)
+    return out
 
 
 def remember(memory: dict, label: str, detections: list[dict], at: int) -> None:
@@ -533,6 +579,11 @@ class VisionAI:
                     fraction = np.count_nonzero(mask) / mask.size
                     if area < fraction < .85:
                         runtime["motion_until"] = now + 3000
+                    elif fraction >= .85:
+                        # Cambio di quasi tutta l'immagine: luce/infrarosso che si regola, ma anche una persona
+                        # proprio davanti alla camera. Non è "movimento", però si guarda spesso per 2 s.
+                        runtime["activity_until"] = now + ACTIVITY_HOLD_MS
+                        runtime["last_activity"] = now
                     motion = now < runtime["motion_until"]
                     if motion != runtime["motion"]:
                         runtime["motion"] = motion
@@ -575,14 +626,34 @@ class VisionAI:
                     await stderr_task
             await asyncio.sleep(10)
 
+    def priority(self, cid: str) -> int:
+        """0: c'è un possibile oggetto da confermare; 1: movimento; 2: controllo a scena calma."""
+        runtime = self.runtime.get(cid, {})
+        # (al massimo qualche analisi di fila: un falso oggetto fisso non deve togliere il turno alle altre camere)
+        if any(t.get("event") is None and 1 <= t.get("hits", 0) < 4 for t in runtime.get("tracks", {}).values()):
+            return 0
+        item = self.pending.get(cid)
+        return 2 if item is None or item[3] else 1
+
+    def next_pending(self) -> str | None:
+        """La camera da analizzare ora: prima chi ha un oggetto da confermare (la seconda conferma arriva
+        in mezzo secondo invece che dopo il giro di tutte le camere), poi il movimento, poi le altre; a pari
+        livello l'immagine in attesa da più tempo."""
+        if not self.pending:
+            return None
+        return min(self.pending, key=lambda c: (self.priority(c), self.pending[c][2]))
+
     async def worker(self):
         while True:
             if not self.pending:
                 await asyncio.sleep(.2)
-            for cid, item in list(self.pending.items()):
-                if self.pending.get(cid) is not item:
+            for _ in range(len(self.pending)):
+                cid = self.next_pending()
+                if cid is None:
+                    break
+                item = self.pending.pop(cid, None)
+                if item is None:
                     continue
-                self.pending.pop(cid, None)
                 frame, mask, at, idle = item
                 focus = self.focus.pop(cid, None)
                 runtime = self.runtime[cid]
@@ -641,6 +712,7 @@ class VisionAI:
         cfg = self.cam_config(cid)
         shift = (-.1, 0, .1)[int(cfg["sensitivity"])]
         changed = False
+        detections = prefer_people(detections)
         # A detection over an event already running of another kind (the cat that
         # sometimes "looks like" a person) belongs to that event.
         used: set[int] = set()
@@ -649,7 +721,11 @@ class VisionAI:
             if not other["event"] or not other.get("last_box"):
                 continue
             for index, det in enumerate(detections):
-                if index not in used and det["label"] != other_label and iou(det["box"], other["last_box"]) > .3:
+                # ... ma una persona non viene mai assorbita da un evento veicolo (chi scende dall'auto, chi
+                # passa davanti alla macchina): resta un evento persona a sé.
+                if (index not in used and det["label"] != other_label
+                        and not (det["label"] == "persona" and other_label == "veicolo")
+                        and iou(det["box"], other["last_box"]) > .3):
                     used.add(index)
                     other["last"] = at
                     absorbed[other_label] += 1
@@ -681,7 +757,9 @@ class VisionAI:
             if track["event"] is None:
                 # The full-frame motion gate already admitted this image. Requiring
                 # movement inside the detected box again loses slow or paused people.
-                if at - track["first"] > 4000:
+                # Conferme ravvicinate rispetto all'ultima vista (non all'inizio): con tante camere sullo stesso
+                # processore una camera può essere analizzata ogni 2-3 s e la seconda conferma arrivava tardi.
+                if at - track["last"] > 6000 or at - track["first"] > 15000:
                     track.update(hits=0, first=at, origin_box=best["box"],
                                  moved=False, motion_seen=False)
                 track["hits"] += 1
@@ -689,13 +767,19 @@ class VisionAI:
                 track["motion_seen"] = track["motion_seen"] or not idle
             track["last"] = at
             track["last_box"] = best["box"]
-            if (track["event"] is None and track["hits"] >= 2
+            # Persona evidente (alta confidenza e movimento proprio nel riquadro): evento subito, senza aspettare
+            # la seconda analisi (la persona vicina che passa in 2 secondi davanti alla camera).
+            clear_person = (label == "persona" and best["score"] >= .70 and not idle
+                            and moving_in_box(mask, best["box"]))
+            if (track["event"] is None and (track["hits"] >= 2 or clear_person)
                     and (track["motion_seen"] or track["moved"])
                     # A low-confidence person must either be clearly classified
                     # or move between boxes; this keeps the fan false-positive
                     # guard while admitting distant people who actually walk.
                     and (label != "persona" or best["score"] >= .60 or track["moved"])):
-                if best["box"][3] < SMALL_H:
+                # Piccoli/lontani, e ogni veicolo prima di diventare evento: secondo sguardo ingrandito
+                # (una persona di notte scambiata per auto/moto diventa un evento persona).
+                if best["box"][3] < SMALL_H or label == "veicolo":
                     seen = self.second_look(frame, best)
                     if seen is None or not cfg.get(seen["label"], False):
                         # From close up it is nothing convincing: no event.
