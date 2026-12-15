@@ -1,5 +1,9 @@
 # Novità
 
+## 0.2.39
+
+- Avviso di rilevamento nel pannello web alleggerito: niente download/decodifica della foto né animazione sopra al live; la notifica resta visibile e il tocco apre la camera.
+
 ## 0.2.38
 
 - Registrazioni nel pannello web: niente più lampo nero ogni 30 s al passaggio da uno spezzone al successivo (resta l'ultimo fotogramma finché parte il file nuovo), a qualunque velocità.

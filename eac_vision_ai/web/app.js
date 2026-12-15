@@ -1195,12 +1195,10 @@ function hideDetectionToast(){if(detectionToastEl){detectionToastEl.remove();det
 function showDetectionToast(ev){
   hideDetectionToast();
   const card=document.createElement('div');card.id='detection-toast-card';
-  const img=document.createElement('img');img.alt='';img.src=apiUrl('api/ai/event/'+encodeURIComponent(ev.id)+'.jpg');
-  img.addEventListener('error',()=>img.remove());
   const body=document.createElement('div');body.className='detection-toast-body';
   const strong=document.createElement('strong');strong.textContent=({persona:'Persona',veicolo:'Veicolo',animale:'Animale'})[ev.label]||'Movimento';
   const small=document.createElement('small');small.textContent=ev.camName+' · '+new Date(ev.start).toLocaleTimeString('it-IT')+' · tocca per il live';
-  body.append(strong,small);card.append(img,body);
+  body.append(strong,small);card.append(body);
   card.addEventListener('click',()=>{hideDetectionToast();setPage('live');openCameraDetail(ev.cam)});
   document.body.append(card);detectionToastEl=card;
   detectionToastTimer=setTimeout(hideDetectionToast,10000);
