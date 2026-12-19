@@ -1,3 +1,7 @@
+## 0.2.41
+
+- Contatori di stabilità nel pannello AI. Conferme fino a 6 s anche con carico alto. Scansioni periodiche audio e latenza fuori dal ciclo video.
+
 ## 0.2.40
 
 - Inferenza ONNX isolata con timeout, recupero progressivo e controllo per telecamera.

@@ -359,6 +359,9 @@ class VisionAI:
         self.log_lock = asyncio.Lock()
         self.pending_since = self.beat = time.monotonic()
         self.fps = self.restarts = 0
+        self.observed_since = time.monotonic()
+        self.samples = self.gaps = 0
+        self.previous_counts = {}
         self.status_text = "Avvio del modello AI…"
         self.rev = 1
         self.change = asyncio.Event()
@@ -463,7 +466,7 @@ class VisionAI:
             await asyncio.sleep(min(60, 2 ** min(failures, 6)))
 
     async def log_health(self, reason):
-        data = dict(at=time.time(), reason=reason, status=self.status_text,
+        data = dict(at=time.time(), samples=self.samples, gaps=self.gaps, reason=reason, status=self.status_text,
                     restarts=self.restarts, error=self.last_error, pending=len(self.pending),
                     heartbeat_age=round(time.monotonic()-self.beat, 2),
                     fps=self.fps, inferences=self.inferences, ms=self.avg_ms,
@@ -479,6 +482,15 @@ class VisionAI:
             await asyncio.sleep(60)
             now = time.monotonic()
             self.fps = round((self.inferences-count)/(now-previous), 3)
+            current = {cid: self.runtime.get(cid, {}).get("inferences", 0)
+                       for cid, cam in self.vision.configured()
+                       if self.config["enabled"] and self.cam_config(cid)["detect"]}
+            stalled = [cid for cid, total in current.items() if self.previous_counts.get(cid) == total]
+            self.samples += 1
+            if stalled or now - previous > 90 or not current:
+                self.gaps += 1
+                await self.log_health("no progress: " + ",".join(stalled) if stalled else "missing sample or no cameras")
+            self.previous_counts = current
             previous, count = now, self.inferences
             await self.log_health("sample")
 
@@ -1042,7 +1054,7 @@ class VisionAI:
                         print("EAC Vision AI: chiusura evento: " + type(exc).__name__, flush=True)
                     runtime["tracks"].pop(label)
                     self.changed()
-                elif not track["event"] and now - track["first"] > 3000 and now > track.get("reject_until", 0):
+                elif not track["event"] and now - track["last"] > 6000 and now > track.get("reject_until", 0):
                     runtime["tracks"].pop(label)
             if now - runtime["last_infer"] > 4000 and any(runtime["counts"].values()):
                 runtime["counts"] = dict.fromkeys(LABELS, 0)
@@ -1150,7 +1162,7 @@ class VisionAI:
                          **{label: runtime.get("counts", {}).get(label, 0) for label in LABELS},
                          "active": [t["event"]["id"] for t in runtime.get("tracks", {}).values() if t["event"]],
                          "last": next((e for e in self.recent if e["cam"] == cid), None)}
-        return {"health": dict(fps=self.fps, restarts=self.restarts, pending=len(self.pending), last_error=self.last_error), "rev": self.rev, "enabled": self.config["enabled"], "available": self.detector is not None,
+        return {"health": dict(samples=self.samples, gaps=self.gaps, minutes=int((time.monotonic()-self.observed_since)/60), fps=self.fps, restarts=self.restarts, pending=len(self.pending), last_error=self.last_error), "rev": self.rev, "enabled": self.config["enabled"], "available": self.detector is not None,
                 "status": self.status_text, "device": self.detector.device if self.detector else "",
                 "ms": round(self.avg_ms, 1), "inferences": self.inferences, "second_looks": self.second_looks,
                 "max_cameras": self.config["max_cameras"], "latency": int(self.vision.config.get("latency", 0) or 0),

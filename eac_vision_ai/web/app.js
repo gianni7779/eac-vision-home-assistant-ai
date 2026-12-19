@@ -901,6 +901,8 @@ async function loadAISettings(){
     const manualLatency=aiState.latency_needed!==false;
     $('ai-latency-label').hidden=!manualLatency;$('ai-latency-help').hidden=!manualLatency;
     $('ai-status').textContent=`${aiState.status} · ${aiState.inferences} analisi · ${aiState.ms} ms in media${aiState.second_looks?` · ${aiState.second_looks} secondi sguardi`:''}`;
+    const h=aiState.health;
+    if(h) $('ai-status').textContent+=' · '+h.fps+' analisi/s · '+h.pending+' in coda · '+h.restarts+' riavvii AI · Monitoraggio: '+h.minutes+' min, '+h.samples+' campioni, '+h.gaps+' intervalli da verificare'+(h.last_error?' · Ultimo errore: '+h.last_error:'');
     const list=$('ai-camera-list');list.replaceChildren();
     for(const [id,cam] of Object.entries(aiState.cams)){
       const box=document.createElement('div');box.className='ai-camera';

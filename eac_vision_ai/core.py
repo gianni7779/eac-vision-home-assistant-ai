@@ -31,7 +31,7 @@ GO_API = "http://127.0.0.1:11984"
 GO_RTSP = "rtsp://127.0.0.1:18554"
 MAX_CAMERAS = 16
 APP_NAME = "EAC Vision AI Home Assistant"
-APP_VERSION = "0.2.40"
+APP_VERSION = "0.2.41"
 # Con l'orologio di arrivo un fotogramma viene registrato uno o due secondi dopo essere stato ripreso
 # (il nome del file è il secondo in cui si apre il segmento).
 ARRIVAL_LATENCY = 1
@@ -198,6 +198,7 @@ class Vision:
         self.memory_paused = False
         self.tasks: list[asyncio.Task] = []
         self._usage_at = 0.0
+        self.background_metrics = False
         self._usage_bytes = 0
         self._cpu_sample: tuple[float, int] | None = None
         self._audio_cache: dict[str, tuple[float, bool | None]] = {}
@@ -217,7 +218,7 @@ class Vision:
     def usage_bytes(self) -> int:
         # The cleanup task refreshes this total every five minutes. Recount only
         # before its first run so status polling cannot repeatedly scan the NAS.
-        if not self._usage_at:
+        if not self._usage_at and not self.background_metrics:
             self._usage_bytes = sum(p.stat().st_size for cid in self.config["cameras"]
                                     for p in self.recording_files(cid))
             self._usage_at = time.monotonic()
@@ -230,6 +231,7 @@ class Vision:
         self.session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15))
         await self.start_relay()
         self.tasks = [asyncio.create_task(self.ha_loop()), asyncio.create_task(self.record_loop()), asyncio.create_task(self.cleanup_loop())]
+        self.background_metrics = True
         self.noise.start()
 
     async def stop(self) -> None:
@@ -737,7 +739,7 @@ class Vision:
         """True finché sul disco resta una registrazione precedente all'orologio di arrivo: solo per quella
         l'orario si corregge con il valore scelto a mano. Lo si ricontrolla un minuto sì e uno no."""
         now = time.monotonic()
-        if now >= self.manual_latency_checked_at:
+        if not self.background_metrics and now >= self.manual_latency_checked_at:
             self.manual_latency_checked_at = now + 60
             lists = [self.completed_recording_files(cid) for cid in self.config["cameras"]]
             if any(lists):   # con il disco staccato non si trovano file: lo stato non cambia
@@ -771,6 +773,8 @@ class Vision:
         """Check that a completed file contains audio samples, at most every five minutes."""
         cached = self._audio_cache.get(cid)
         max_age = 60 if self.recorder_audio_source.get(cid) else 300
+        if self.background_metrics:
+            return cached[1] if cached else None
         if cached and time.monotonic() - cached[0] < max_age:
             return cached[1]
         result = None
@@ -789,6 +793,12 @@ class Vision:
                 snapshot = await asyncio.to_thread(self.scan_archive)
                 if snapshot:
                     self.cleanup_recordings(snapshot)
+                    _, by_camera, _ = snapshot
+                    oldest = [files[0] for cid, files in by_camera.items()
+                              if len(files) > int(cid in self.recorders)]
+                    if oldest:
+                        self.manual_latency_needed = await asyncio.to_thread(
+                            lambda: any(not arrival_clock_file(path) for path in oldest))
             except OSError as exc:
                 print("EAC Vision: pulizia archivio: " + str(exc), flush=True)
             await asyncio.sleep(300)

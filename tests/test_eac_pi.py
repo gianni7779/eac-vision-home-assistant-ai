@@ -635,11 +635,13 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
         at = int(time.time() * 1000)
         detector.follow(self.cid, frame, sparse_motion, at, person)
         self.assertEqual(detector.events(), [])
-        detector.follow(self.cid, frame, sparse_motion, at + 400, person)
+        with patch.object(ai.time, "time", return_value=(at + 4200) / 1000):
+            detector.expire()
+        detector.follow(self.cid, frame, sparse_motion, at + 4500, person)
         self.assertEqual(len(detector.events()), 1)
         event_id = detector.events()[0]["id"]
         self.assertEqual(ai.VisionAI(self.vision).events()[0]["id"], event_id)
-        with patch.object(ai.time, "time", return_value=(at + 9000) / 1000):
+        with patch.object(ai.time, "time", return_value=(at + 14000) / 1000):
             detector.expire()
         saved = ai.VisionAI(self.vision).events()
         self.assertEqual(len(saved), 1)

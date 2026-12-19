@@ -83,6 +83,12 @@ class NoiseIndex:
                     for cam in tuple(self.vision.config["cameras"]):
                         files = await asyncio.to_thread(self.vision.completed_recording_files, cam)
                         self.enqueue(cam, files[-2:], recent=True)
+                        cached = self.vision._audio_cache.get(cam)
+                        age = 60 if self.vision.recorder_audio_source.get(cam) else 300
+                        if files and (not cached or time.monotonic() - cached[0] >= age):
+                            from core import recorded_audio_samples
+                            result = await asyncio.to_thread(recorded_audio_samples, files[-1])
+                            self.vision._audio_cache[cam] = (time.monotonic(), result)
                 cycles += 1
                 if cycles % 720 == 0:
                     cutoff = (datetime.now() - timedelta(days=int(self.vision.config.get("retention_days", 3)) + 1)).strftime("%Y-%m-%d")
