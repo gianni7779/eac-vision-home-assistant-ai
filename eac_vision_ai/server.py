@@ -342,20 +342,21 @@ async def relay_live(request: web.Request) -> web.WebSocketResponse:
         # A dead camera/client must not leave a websocket and its buffer alive forever.
         # The browser/app will reconnect this one tile; all other clients stay untouched.
         while True:
-            await asyncio.sleep(5)
-            if time.monotonic() - last_upstream_data > 20:
+            await asyncio.sleep(2)
+            if time.monotonic() - last_upstream_data > 12:
                 return
 
     # The init segment carries the size announced by the camera; EZVIZ cameras can
     # announce 2560x1440 and send 1920x1080, which Fire TV/iPhone then refuse or paint green.
     tasks = [asyncio.create_task(pump(client, upstream)), asyncio.create_task(pump(upstream, client, repair=True)),
              asyncio.create_task(watchdog())]
-    done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-    for task in pending:
-        task.cancel()
-    await asyncio.gather(*tasks, return_exceptions=True)
-    await upstream.close()
-    await client.close()
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await asyncio.gather(upstream.close(), client.close(), return_exceptions=True)
     return client
 
 
@@ -410,6 +411,9 @@ async def nvr_info(request: web.Request) -> web.Response:
     return web.json_response({"app": "EAC Vision NVR", "name": APP_NAME, "port": 8767, "version": APP_VERSION, "hls": True,
                               "latency": int(v.config.get("latency", 0) or 0),
                               "latency_needed": v.manual_latency_in_use()})
+
+
+HEVC_PROBES = {}
 
 
 async def hevc_fix(v: Vision, stream: str) -> dict | None:
@@ -485,7 +489,12 @@ async def hls(request: web.Request) -> web.Response:
         cached = HEVC_FIXES.get(HLS_STREAMS.get(session_id, ""))
         fix = cached[1] if cached else None
     elif not asset and mode == "mp4":
-        fix = await hevc_fix(v, stream)
+        # Fetch the playlist concurrently with codec discovery on cold starts.
+        probe = HEVC_PROBES.get(stream)
+        if probe is None:
+            probe = asyncio.create_task(hevc_fix(v, stream))
+            HEVC_PROBES[stream] = probe
+            probe.add_done_callback(lambda _: HEVC_PROBES.pop(stream, None))
     attempts = 3 if asset.startswith("segment.") else 1
     for attempt in range(attempts):
         try:
@@ -494,6 +503,8 @@ async def hls(request: web.Request) -> web.Response:
                     data = await upstream.read()
                     if len(data) > 16 * 1024 * 1024:
                         raise web.HTTPBadGateway(text="Risposta HLS troppo grande")
+                    if not asset and mode == "mp4":
+                        fix = await asyncio.shield(probe)
                     if fix and asset == "init.mp4":
                         try:
                             data = hevcfix.fix_init(data, fix)

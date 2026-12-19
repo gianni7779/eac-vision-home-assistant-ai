@@ -482,9 +482,12 @@ class MsePlayer {
     const ws=new WebSocket(url); this.ws=ws; ws.binaryType='arraybuffer';
     ws.onopen=()=>ws.send(JSON.stringify({type:'mse',value:codecs}));
     ws.onmessage=event=>{
-      if (this.closed) return;
+      if (this.closed || this.ws!==ws) return;
       this.lastData=Date.now();
       if (typeof event.data==='string') { let message;try{message=JSON.parse(event.data)}catch{return} if(message.type==='mse'){if(this.options.onMime)this.options.onMime(message.value);this.setup(message.value)}else if(message.type==='error')this.fail('Video non disponibile');return; }
+      if(this.queue.length>=120||this.queue.reduce((n,q)=>n+q.length,event.data.byteLength)>8388608){
+        this.fail('Buffer live pieno');return;
+      }
       this.queue.push(new Uint8Array(event.data));this.flush();
     };
     ws.onerror=()=>{if(this.ws===ws&&!this.closed)this.fail('Live non raggiungibile')};
@@ -493,7 +496,7 @@ class MsePlayer {
       if(this.closed)return;
       const now=Date.now(),current=this.video.currentTime;
       if(this.started&&Number.isFinite(current)&&current>this.lastVideoTime+0.03){this.lastVideoTime=current;this.lastVideoProgress=now;this.retryCount=0;}
-      if(now-this.lastData>15000||(this.options.autoReconnect!==false&&this.started&&now-this.lastVideoProgress>12000))this.fail('Il live è fermo');
+      if(now-this.lastData>10000||(!this.started&&now-this.lastVideoProgress>15000)||(this.options.autoReconnect!==false&&this.started&&now-this.lastVideoProgress>7500))this.fail('Il live è fermo');
     },3000);
   }
   fail(message) {
@@ -513,7 +516,7 @@ class MsePlayer {
   setup(mime) {
     try {
       this.ms=new MediaSource(); const objectURL=URL.createObjectURL(this.ms); this.objectURL=objectURL;this.video.src=objectURL;
-      this.ms.addEventListener('sourceopen',()=>{if(this.closed)return;try{this.sb=this.ms.addSourceBuffer(mime);this.sb.addEventListener('updateend',()=>this.updated());this.flush()}catch{this.fail('Codec non supportato sul dispositivo')}});
+      this.ms.addEventListener('sourceopen',()=>{if(this.closed||this.objectURL!==objectURL)return;try{const sb=this.sb=this.ms.addSourceBuffer(mime);sb.addEventListener('error',()=>{if(this.sb===sb)this.fail('Errore video')});sb.addEventListener('updateend',()=>{if(this.sb===sb)this.updated()});this.flush()}catch{this.fail('Codec non supportato sul dispositivo')}});
     } catch { this.fail('Video non supportato'); }
   }
   flush() {
@@ -524,7 +527,7 @@ class MsePlayer {
   }
   updated() {
     if(this.closed||!this.sb)return;
-    try{const b=this.sb.buffered;if(b.length){const start=b.start(0),end=b.end(b.length-1);if(!this.started&&end>start){this.started=true;this.video.currentTime=Math.max(start,end-.6);this.video.play().catch(()=>{if(this.options.onAutoplayBlocked)this.options.onAutoplayBlocked()})}if(end-this.video.currentTime>4)this.video.currentTime=end-.5;if(end-start>30){this.sb.remove(start,end-15);return}}}catch{}
+    try{const b=this.sb.buffered;if(b.length){const start=b.start(0),end=b.end(b.length-1);if(!this.started&&end>start){this.started=true;this.video.currentTime=Math.max(start,end-1.1);this.video.play().catch(()=>{if(this.options.onAutoplayBlocked)this.options.onAutoplayBlocked()})}if(end-this.video.currentTime>4)this.video.currentTime=end-1.1;if(end-start>30){this.sb.remove(start,end-15);return}}}catch{}
     this.flush();
   }
   stop() {this.closed=true;clearTimeout(this.retryTimer);this.retryTimer=0;this.resetConnection();if(this.video)this.video.pause()}

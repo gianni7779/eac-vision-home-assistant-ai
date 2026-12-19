@@ -31,7 +31,7 @@ GO_API = "http://127.0.0.1:11984"
 GO_RTSP = "rtsp://127.0.0.1:18554"
 MAX_CAMERAS = 16
 APP_NAME = "EAC Vision AI Home Assistant"
-APP_VERSION = "0.2.39"
+APP_VERSION = "0.2.40"
 # Con l'orologio di arrivo un fotogramma viene registrato uno o due secondi dopo essere stato ripreso
 # (il nome del file è il secondo in cui si apre il segmento).
 ARRIVAL_LATENCY = 1
@@ -502,7 +502,10 @@ class Vision:
             try:
                 output, _ = await asyncio.wait_for(proc.communicate(), 10)
             except asyncio.TimeoutError:
-                proc.kill()
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
                 await proc.wait()
                 return False
             return proc.returncode == 0 and b"audio" in output
@@ -592,11 +595,17 @@ class Vision:
     async def stop_recorder(self, cid: str) -> None:
         proc = self.recorders.pop(cid, None)
         if proc and proc.returncode is None:
-            proc.send_signal(signal.SIGINT)
+            try:
+                proc.send_signal(signal.SIGINT)
+            except ProcessLookupError:
+                pass
             try:
                 await asyncio.wait_for(proc.wait(), 10)
             except asyncio.TimeoutError:
-                proc.kill()
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
                 await proc.wait()
         task = self.progress_tasks.pop(cid, None)
         if task:
@@ -683,8 +692,10 @@ class Vision:
         folder = root / cid
         if not folder.is_dir() or folder.is_symlink():
             return []
-        return sorted((p for p in folder.iterdir() if p.is_file() and not p.is_symlink() and FILE_RE.fullmatch(p.name)
-                       and (not day or p.name.startswith(day))), key=lambda p: p.name)
+        with os.scandir(folder) as entries:
+            return sorted((folder / e.name for e in entries if FILE_RE.fullmatch(e.name)
+                           and (not day or e.name.startswith(day)) and e.is_file(follow_symlinks=False)),
+                          key=lambda p: p.name)
 
     def completed_recording_files(self, cid: str, day: str = "") -> list[Path]:
         files = self.recording_files(cid)
@@ -775,29 +786,40 @@ class Vision:
     async def cleanup_loop(self) -> None:
         while True:
             try:
-                self.cleanup_recordings()
+                snapshot = await asyncio.to_thread(self.scan_archive)
+                if snapshot:
+                    self.cleanup_recordings(snapshot)
             except OSError as exc:
                 print("EAC Vision: pulizia archivio: " + str(exc), flush=True)
             await asyncio.sleep(300)
 
-    def cleanup_recordings(self) -> None:
+    def scan_archive(self):
         root = self.storage_root(require_space=False)
         if not root:
             return
-        by_camera = {cid: self.recording_files(cid) for cid in self.config["cameras"]}
+        by_camera = {cid: self.recording_files(cid) for cid in tuple(self.config["cameras"])}
         files = sorted((p for camera_files in by_camera.values() for p in camera_files), key=lambda p: p.name)
-        cutoff = time.time() - int(self.config.get("retention_days", 3)) * 86400
-        active = set()
-        for cid in self.recorders:
-            owned = by_camera.get(cid, [])
-            if owned:
-                active.add(owned[-1])
         file_stats = []
         for path in files:
             try:
                 file_stats.append((path, path.stat()))
             except OSError:
                 continue
+        return root, by_camera, file_stats
+
+    def cleanup_recordings(self, snapshot=None) -> None:
+        snapshot = snapshot or self.scan_archive()
+        if not snapshot:
+            return
+        root, by_camera, file_stats = snapshot
+        if root != self.storage_root(require_space=False):
+            return
+        cutoff = time.time() - int(self.config.get("retention_days", 3)) * 86400
+        active = set()
+        for cid in tuple(self.recorders):
+            owned = by_camera.get(cid, [])
+            if owned:
+                active.add(owned[-1])
         total = sum(stat.st_size for _, stat in file_stats)
         disk = shutil.disk_usage(root)
         configured_limit = int(self.config.get("max_gb", 0)) * 1024**3

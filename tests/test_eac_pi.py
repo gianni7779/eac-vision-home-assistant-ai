@@ -545,7 +545,9 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
         old.write_bytes(b"old")
         new.write_bytes(b"new")
         os.utime(old, (time.time() - 4 * 86400, time.time() - 4 * 86400))
-        self.vision.cleanup_recordings()
+        # Isolate age retention from the separate 5% free-space policy.
+        with patch.object(core.shutil, "disk_usage", return_value=SimpleNamespace(total=100 * 1024**3, free=50 * 1024**3)):
+            self.vision.cleanup_recordings()
         self.assertFalse(old.exists())
         self.assertTrue(new.exists())
 
@@ -1330,3 +1332,42 @@ class HevcFixTest(unittest.TestCase):
         self.assertIsNone(hevcfix.needed_fix(repaired, fragment))
         self.assertIn(b"\x07\x80\x04\x38", repaired)  # sample entry 1920x1080
         self.assertEqual(hevcfix.fix_codecs('CODECS="hvc1.1.6.L153.B0"', fix), 'CODECS="hvc1.1.6.L120.B0"')
+
+
+class RecoveryTest(unittest.IsolatedAsyncioTestCase):
+    async def test_stalled_inference_replaces_only_child(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(core, "DATA", Path(folder)), patch.dict(
+                os.environ, EAC_AI_MODEL=str(Path(ai.__file__).parent / "ai" / "yolox_tiny.onnx")):
+            vision = SimpleNamespace(recorders={"sentinel":object()})
+            recorder = vision.recorders["sentinel"]
+            manager = ai.VisionAI(vision)
+            task = asyncio.create_task(manager.supervise())
+            async def ready():
+                async with asyncio.timeout(30):
+                    while not manager.detector:
+                        await asyncio.sleep(.1)
+            def queue():
+                manager.pending_since = time.monotonic()
+                manager.pending["cam"] = (np.zeros((360,640,3), np.uint8), None, int(time.time()*1000), False)
+            manager.runtime["cam"] = dict(inferences=0, counts=dict.fromkeys(ai.LABELS,0), tracks={})
+            try:
+                await ready()
+                first = manager.detector
+                child = first.proc
+                first.timeout = 0
+                queue()
+                async with asyncio.timeout(10):
+                    while not manager.restarts:
+                        await asyncio.sleep(.1)
+                await ready()
+                self.assertIsNotNone(child.returncode)
+                self.assertIsNot(manager.detector, first)
+                queue()
+                async with asyncio.timeout(10):
+                    while not manager.inferences:
+                        await asyncio.sleep(.1)
+                self.assertIs(recorder, vision.recorders["sentinel"])
+                self.assertTrue((core.DATA / 'ai-health.jsonl').exists())
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)

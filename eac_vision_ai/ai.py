@@ -23,6 +23,7 @@ import onnxruntime as ort
 import aiohttp
 
 import core
+from engine import Engine, reap, journal
 
 MODEL = Path(os.environ.get("EAC_AI_MODEL", "/opt/eac/ai/yolox_tiny.onnx"))
 AI_INPUT_FPS = 3
@@ -351,7 +352,13 @@ class VisionAI:
             core.atomic_json(self.config_path, self.config)
         self.config.setdefault("cams", {})
         self.config.setdefault("notify", {})
-        self.detector: Detector | None = None
+        self.detector = None
+        self.last_error = ""
+        self.queued = {}
+        self.decoder_progress = {}
+        self.log_lock = asyncio.Lock()
+        self.pending_since = self.beat = time.monotonic()
+        self.fps = self.restarts = 0
         self.status_text = "Avvio del modello AI…"
         self.rev = 1
         self.change = asyncio.Event()
@@ -393,14 +400,87 @@ class VisionAI:
 
     async def start(self):
         cv2.setNumThreads(1)
-        try:
-            self.detector = await asyncio.to_thread(Detector, MODEL)
-            self.status_text = "AI attiva: " + self.detector.device
-        except Exception as exc:
-            self.status_text = "Modello AI non disponibile: " + type(exc).__name__
-        self.changed()
-        self.tasks = [asyncio.create_task(self.reconcile()), asyncio.create_task(self.worker()),
-                      asyncio.create_task(self.cleanup()), asyncio.create_task(self.optimize_sources())]
+        self.tasks = [asyncio.create_task(self.supervise())]
+        for fn in (self.reconcile, self.cleanup, self.optimize_sources, self.diagnostics):
+            self.tasks.append(asyncio.create_task(self.guard(fn)))
+
+    async def guard(self, fn):
+        while True:
+            try:
+                await fn()
+            except Exception as exc:
+                self.last_error = fn.__name__ + ": " + type(exc).__name__
+                await self.log_health(self.last_error)
+            await asyncio.sleep(5)
+
+    async def supervise(self):
+        failures = 0
+        while True:
+            engine = Engine()
+            task = None
+            started = time.monotonic()
+            try:
+                await engine.open()
+                self.detector = engine
+                self.status_text = "AI attiva: " + engine.device
+                self.changed()
+                self.beat = time.monotonic()
+                task = asyncio.create_task(self.worker())
+                while True:
+                    await asyncio.sleep(2)
+                    now = time.monotonic()
+                    if task.done():
+                        task.result()
+                        raise RuntimeError("worker stopped")
+                    if engine.proc.returncode is not None:
+                        raise ChildProcessError(engine.proc.returncode)
+                    if now - self.beat > 35:
+                        raise TimeoutError("heartbeat")
+                    if self.pending and now - max(started, engine.last_ok, self.pending_since) > 40:
+                        raise TimeoutError("no inference")
+                    if engine.last_ok > started + 120:
+                        failures = 0
+            except Exception as exc:
+                failures += 1
+                self.restarts += 1
+                reason = type(exc).__name__
+                if isinstance(exc, (TimeoutError, ChildProcessError)):
+                    reason += " " + str(exc)[:60]
+                self.last_error = reason
+                self.status_text = "Ripristino AI: " + reason
+                print(self.status_text, flush=True)
+                self.changed()
+            finally:
+                self.detector = None
+                if task:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+                await engine.close()
+                self.pending.clear()
+                self.focus.clear()
+                self.queued.clear()
+            await self.log_health(reason)
+            await asyncio.sleep(min(60, 2 ** min(failures, 6)))
+
+    async def log_health(self, reason):
+        data = dict(at=time.time(), reason=reason, status=self.status_text,
+                    restarts=self.restarts, error=self.last_error, pending=len(self.pending),
+                    heartbeat_age=round(time.monotonic()-self.beat, 2),
+                    fps=self.fps, inferences=self.inferences, ms=self.avg_ms,
+                    tasks=len(asyncio.all_tasks()), free_mb=core.memory_available_mb(),
+                    cameras={c: [r.get(k) for k in ('frames','last_frame','inferences','last_infer','error')]
+                             for c,r in self.runtime.items()})
+        async with self.log_lock:
+            await asyncio.to_thread(journal, core.DATA/'ai-health.jsonl', data)
+
+    async def diagnostics(self):
+        previous, count = time.monotonic(), self.inferences
+        while True:
+            await asyncio.sleep(60)
+            now = time.monotonic()
+            self.fps = round((self.inferences-count)/(now-previous), 3)
+            previous, count = now, self.inferences
+            await self.log_health("sample")
 
     async def stop(self):
         for task in self.tasks:
@@ -442,14 +522,28 @@ class VisionAI:
             wanted = [cid for cid, _ in self.vision.configured()
                       if self.cam_config(cid)["detect"] and online.get(cid) is not False][:int(self.config["max_cameras"])] if ready else []
             for cid in list(self.watchers):
+                # If frames stop or keep arriving without ever being queued, recycle this decoder.
+                count = self.runtime.get(cid, {}).get("inferences", 0)
+                previous, since = self.decoder_progress.get(cid, (count, time.monotonic()))
+                if count != previous:
+                    since = time.monotonic()
+                self.decoder_progress[cid] = (count, since)
+                stale = (time.monotonic()-since > 90 and cid in wanted and cid not in self.pending)
+                if stale:
+                    self.last_error = "decoder stalled " + cid
+                    self.hw_ok[cid] = False
+                    await self.log_health(self.last_error)
                 selected = self.low_streams.get(cid, cid)
-                if cid not in wanted or self.watchers[cid].done() or self.watch_inputs.get(cid) != selected:
+                if stale or cid not in wanted or self.watchers[cid].done() or self.watch_inputs.get(cid) != selected:
                     task = self.watchers[cid]
                     task.cancel()
                     await asyncio.gather(task, return_exceptions=True)
+                    self.decoder_progress.pop(cid, None)
                     self.watchers.pop(cid, None)
                     self.watch_inputs.pop(cid, None)
                     self.pending.pop(cid, None)
+                    self.focus.pop(cid, None)
+                    self.queued.pop(cid, None)
                     if online.get(cid) is False and self.runtime.get(cid, {}).get("error"):
                         self.runtime[cid]["error"] = ""
                         self.changed()
@@ -595,15 +689,16 @@ class VisionAI:
                                           int(self.cam_config(cid)["idle_interval_ms"]),
                                           still=still, active=active):
                         self.focus[cid] = None if motion else focus_box(micro_box)
+                        if not self.pending:
+                            self.pending_since = time.monotonic()
+                        self.queued.setdefault(cid, time.monotonic())
                         self.pending[cid] = (frame.copy(), mask, now, not motion and micro_box is None)
                         runtime["last_queued"] = now
             except asyncio.CancelledError:
                 raise
             except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError) as exc:
                 if isinstance(exc, asyncio.IncompleteReadError) and proc:
-                    await proc.wait()
-                    if stderr_task:
-                        await stderr_task
+                    await reap(proc)
                     runtime["error"] = ffmpeg_error("".join(error_chunks), proc.returncode)
                 else:
                     runtime["error"] = "Video AI: " + type(exc).__name__
@@ -619,11 +714,10 @@ class VisionAI:
                     self.low_retry_at[cid] = time.monotonic() + 3600
                     return
             finally:
-                if proc and proc.returncode is None:
-                    proc.kill()
-                    await proc.wait()
+                if proc:
+                    await reap(proc)
                 if stderr_task:
-                    await stderr_task
+                    await asyncio.gather(stderr_task, return_exceptions=True)
             await asyncio.sleep(10)
 
     def priority(self, cid: str) -> int:
@@ -641,16 +735,22 @@ class VisionAI:
         livello l'immagine in attesa da più tempo."""
         if not self.pending:
             return None
-        return min(self.pending, key=lambda c: (self.priority(c), self.pending[c][2]))
+        now = time.monotonic()
+        return min(self.pending, key=lambda c: (
+            -1 if now-self.queued.get(c, now) > 4 else self.priority(c),
+            self.queued.get(c, self.pending[c][2])))
 
     async def worker(self):
         while True:
+            self.beat = time.monotonic()
             if not self.pending:
                 await asyncio.sleep(.2)
             for _ in range(len(self.pending)):
                 cid = self.next_pending()
                 if cid is None:
                     break
+                self.beat = time.monotonic()
+                self.queued.pop(cid, None)
                 item = self.pending.pop(cid, None)
                 if item is None:
                     continue
@@ -662,22 +762,33 @@ class VisionAI:
                 try:
                     if focus is not None and not full_due:
                         # Small far change (someone past the gate): zoom on that area.
-                        detections = await asyncio.to_thread(self.detector.crop, frame, focus)
+                        detections = await self.detector.call("crop", frame, focus)
                         runtime["focus_looks"] = runtime.get("focus_looks", 0) + 1
                     else:
-                        detections = await asyncio.to_thread(self.detector.infer, frame)
+                        detections = await self.detector.call("infer", frame)
                         runtime["last_full"] = at
-                except Exception as exc:
-                    self.status_text = "Errore dell'AI: " + type(exc).__name__
-                    self.changed()
-                    continue
+                except Exception:
+                    runtime["error"] = "Inferenza interrotta"
+                    raise
                 ms = (time.monotonic() - start) * 1000
                 self.avg_ms = ms if not self.avg_ms else self.avg_ms * .95 + ms * .05
                 self.inferences += 1
                 runtime["last_infer"] = at
+                if runtime.get("error") == "Inferenza interrotta":
+                    runtime["error"] = ""
                 runtime["inferences"] += 1
                 try:
-                    self.follow(cid, frame, mask, at, detections, idle=idle)
+                    steps = self._tracking(cid, frame, mask, at, detections, idle=idle)
+                    best = next(steps, None)
+                    while best is not None:
+                        self.second_looks += 1
+                        seen = await self.detector.call("verify", frame, best)
+                        try:
+                            best = steps.send(seen)
+                        except StopIteration:
+                            break
+                except (TimeoutError, EOFError, ConnectionError, json.JSONDecodeError):
+                    raise
                 except Exception as exc:
                     runtime["error"] = "Evento AI: " + type(exc).__name__
                     self.status_text = "Errore evento AI: " + type(exc).__name__
@@ -704,7 +815,17 @@ class VisionAI:
         except Exception:
             return det
 
-    def follow(self, cid: str, frame: np.ndarray, mask: np.ndarray, at: int,
+    def follow(self, cid, frame, mask, at, detections, idle=False):
+        # Offline analysis uses the same tracker with a local detector.
+        steps = self._tracking(cid, frame, mask, at, detections, idle)
+        best = next(steps, None)
+        while best is not None:
+            try:
+                best = steps.send(self.second_look(frame, best))
+            except StopIteration:
+                break
+
+    def _tracking(self, cid: str, frame: np.ndarray, mask: np.ndarray, at: int,
                detections: list[dict], idle: bool = False):
         runtime = self.runtime[cid]
         tracks = runtime["tracks"]
@@ -780,7 +901,7 @@ class VisionAI:
                 # Piccoli/lontani, e ogni veicolo prima di diventare evento: secondo sguardo ingrandito
                 # (una persona di notte scambiata per auto/moto diventa un evento persona).
                 if best["box"][3] < SMALL_H or label == "veicolo":
-                    seen = self.second_look(frame, best)
+                    seen = yield best
                     if seen is None or not cfg.get(seen["label"], False):
                         # From close up it is nothing convincing: no event.
                         track.update(hits=0, reject_until=at + 6000)
@@ -1029,7 +1150,7 @@ class VisionAI:
                          **{label: runtime.get("counts", {}).get(label, 0) for label in LABELS},
                          "active": [t["event"]["id"] for t in runtime.get("tracks", {}).values() if t["event"]],
                          "last": next((e for e in self.recent if e["cam"] == cid), None)}
-        return {"rev": self.rev, "enabled": self.config["enabled"], "available": self.detector is not None,
+        return {"health": dict(fps=self.fps, restarts=self.restarts, pending=len(self.pending), last_error=self.last_error), "rev": self.rev, "enabled": self.config["enabled"], "available": self.detector is not None,
                 "status": self.status_text, "device": self.detector.device if self.detector else "",
                 "ms": round(self.avg_ms, 1), "inferences": self.inferences, "second_looks": self.second_looks,
                 "max_cameras": self.config["max_cameras"], "latency": int(self.vision.config.get("latency", 0) or 0),

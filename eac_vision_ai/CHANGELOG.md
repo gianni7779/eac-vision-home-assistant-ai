@@ -1,3 +1,10 @@
+## 0.2.40
+
+- Inferenza ONNX isolata con timeout, recupero progressivo e controllo per telecamera.
+- Diagnostica ogni minuto in /data/ai-health.jsonl, con rotazione a 8 MiB.
+- Scansione audio e inventario archivio in background, buffer web limitato, apertura HLS parallela.
+- Il controllo di durata richiede almeno 24 ore consecutive di campioni dopo l'installazione.
+
 # Novità
 
 ## 0.2.39

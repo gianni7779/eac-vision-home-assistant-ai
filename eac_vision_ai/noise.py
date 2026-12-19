@@ -80,8 +80,9 @@ class NoiseIndex:
         while True:
             try:
                 if cycles % 6 == 0:
-                    for cam in self.vision.config["cameras"]:
-                        self.enqueue(cam, self.vision.completed_recording_files(cam)[-2:], recent=True)
+                    for cam in tuple(self.vision.config["cameras"]):
+                        files = await asyncio.to_thread(self.vision.completed_recording_files, cam)
+                        self.enqueue(cam, files[-2:], recent=True)
                 cycles += 1
                 if cycles % 720 == 0:
                     cutoff = (datetime.now() - timedelta(days=int(self.vision.config.get("retention_days", 3)) + 1)).strftime("%Y-%m-%d")
