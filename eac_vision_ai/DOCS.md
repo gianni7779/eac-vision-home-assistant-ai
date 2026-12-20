@@ -16,8 +16,12 @@ Questa edizione è separata da quella senza AI per Raspberry Pi. Le due app hann
 
 ## Zona di rilevamento AI
 
-In Impostazioni, nella scheda della telecamera sotto Rilevamento AI, premi **Disegna zona** e trascina sull’immagine da un angolo a quello opposto. Includi il pavimento davanti alla porta. Il punto usato è il centro del bordo inferiore del riquadro del soggetto. Premi **Salva zona**. Verifica la zona se muovi una PTZ.
+In Impostazioni, nella scheda della telecamera sotto Rilevamento AI, premi **Disegna zona** e tocca i vertici in ordine (da 3 a 32), poi Chiudi forma. Trascina un vertice per correggerlo, un lato per aggiungere un punto o l’interno per spostare la zona. Includi il pavimento davanti alla porta. Il punto usato è il centro del bordo inferiore del riquadro del soggetto. Premi **Salva zona**. Verifica la zona se muovi una PTZ.
 
 L'interruttore generale **Solo zone AI** vale per tutti i dispositivi. Quando è attivo limita gli eventi e gli avvisi di EAC Vision AI alle aree salvate. Le telecamere senza zona continuano a rilevare sull’intera immagine. Quando è spento rimangono i disegni e si rileva ovunque. Le registrazioni continuano a inquadrare tutta la scena.
 
 Per le automazioni usa l’aiutante **EAC Vision Solo zone AI** (input_boolean.eac_vision_solo_zone_ai) con le azioni input_boolean.turn_on e input_boolean.turn_off. Il componente lo crea al primo avvio. Il pannello segnala se il collegamento è disponibile.
+
+## Sensori per automazioni
+
+In Home Assistant seleziona un trigger Stato e cerca EAC Vision seguito dal nome della telecamera. Ogni telecamera ha i sensori binari Rilevamento (qualsiasi categoria), Persona, Animale e Veicolo. Per reagire a una presenza nuova scegli da off a on. Il sensore resta attivo durante l’evento e torna spento dopo circa 8 secondi senza conferme. Se l’analisi è ferma diventa non disponibile. Gli ID sono binary_sensor.eac_vision_CAMID_persona e analoghi. Sono stati virtuali pubblicati dal server tramite API e ripristinati dopo il riavvio di HA. Per un trigger per evento si può usare anche eac_vision_ai con camera_id e label.

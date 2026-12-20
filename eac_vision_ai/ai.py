@@ -330,15 +330,55 @@ def parked(memory: dict, label: str, box: list[float]) -> bool:
                                       and iou(s["box"], box) > .6 for s in memory.get(label, []))
 
 
+def zone_points(zone):
+    if not zone or isinstance(zone[0], list):
+        return zone
+    l, t, r, b = zone
+    return [[l, t], [r, t], [r, b], [l, b]]
+
+
+def zone_bounds(zone):
+    # Older viewers use the four numbers solely to count configured cameras.
+    if not zone or not isinstance(zone[0], list):
+        return zone
+    xs, ys = zip(*zone)
+    return [min(xs), min(ys), max(xs), max(ys)]
+
+
 def validate_zone(zone):
     if zone is None:
         return None
-    if not isinstance(zone, list) or len(zone) != 4 or any(
-            type(n) not in (int, float) or not 0 <= n <= 1 for n in zone):
+
+    def valid(n):
+        return type(n) in (int, float) and 0 <= n <= 1
+
+    if not isinstance(zone, list):
         raise ValueError("Zona non valida")
-    left, top, right, bottom = zone
-    if right <= left or bottom <= top:
-        raise ValueError("Disegna una zona valida")
+    if len(zone) == 4 and all(valid(n) for n in zone):
+        l, t, r, b = zone
+        if l >= r or t >= b:
+            raise ValueError("Disegna una zona valida")
+        return zone
+    if not 3 <= len(zone) <= 32 or not all(isinstance(p, list) and len(p) == 2 and
+                                             all(valid(v) for v in p) for p in zone):
+        raise ValueError("Usa da 3 a 32 punti sull’immagine")
+    if len(set(map(tuple, zone))) != len(zone):
+        raise ValueError("Separa i punti sovrapposti")
+
+    def side(a, b, c):
+        return (b[0]-a[0])*(c[1]-a[1]) - (b[1]-a[1])*(c[0]-a[0])
+
+    edges = list(zip(zone, zone[1:] + zone[:1]))
+    for i, (a, b) in enumerate(edges):
+        for c, d in edges[i+1:]:
+            if b == c or d == a:
+                continue
+            if any(max(a[k], b[k]) < min(c[k], d[k]) or max(c[k], d[k]) < min(a[k], b[k]) for k in (0, 1)):
+                continue
+            if side(a,b,c)*side(a,b,d) <= 0 and side(c,d,a)*side(c,d,b) <= 0:
+                raise ValueError("I lati si incrociano. Sposta un punto o annulla l’ultima modifica")
+    if cv2.contourArea(np.asarray(zone, dtype=np.float32)) < .00001:
+        raise ValueError("Zona troppo piccola")
     return zone
 
 
@@ -348,10 +388,10 @@ ZONE_HELPER = "input_boolean.eac_vision_solo_zone_ai"
 def in_zone(zone, det):
     if not zone:
         return True
-    left, top, right, bottom = zone
     x, y, w, h = det["box"]
     # Ground contact in normalized full-frame coordinates, including zoom checks.
-    return left <= x + w / 2 <= right and top <= min(1., y + h) <= bottom
+    point = (float(x + w / 2), float(min(1., y + h)))
+    return cv2.pointPolygonTest(np.asarray(zone_points(zone), dtype=np.float32), point, False) >= 0
 
 
 class VisionAI:
@@ -379,6 +419,8 @@ class VisionAI:
         self.config.setdefault("zones_only", False)
         for settings in self.config["cams"].values():
             settings.pop("zone_enabled", None)
+        self.sensor_sync = asyncio.Event()
+        self.sensor_sent = {}
         self.zone_sync = asyncio.Event()
         self.zone_pending = False
         self.zone_linked = False
@@ -436,6 +478,7 @@ class VisionAI:
         self.tasks = [asyncio.create_task(self.supervise())]
         if self.vision.token:
             self.tasks.append(asyncio.create_task(self.sync_zone_helper()))
+            self.tasks.append(asyncio.create_task(self.guard(self.sync_sensors)))
         for fn in (self.reconcile, self.cleanup, self.optimize_sources, self.diagnostics):
             self.tasks.append(asyncio.create_task(self.guard(fn)))
 
@@ -586,6 +629,11 @@ class VisionAI:
             task.cancel()
         await asyncio.gather(*self.tasks, *self.watchers.values(), return_exceptions=True)
         self.watchers.clear()
+        if self.sensor_sent and self.vision.session:
+            try:
+                await asyncio.wait_for(self.write_sensors(stopping=True), 4)
+            except Exception:
+                pass
 
     def online(self) -> dict[str, bool | None]:
         """Stato delle telecamere visto dal registratore (False = staccata, None = non registrata)."""
@@ -1065,7 +1113,8 @@ class VisionAI:
             print("EAC Vision AI: salvataggio evento: " + type(exc).__name__, flush=True)
         self.changed()
         if self.vision.session and self.vision.token:
-            asyncio.create_task(self._send_ha_event(event))
+            self.sensor_sync.set()
+            asyncio.create_task(self._send_ha_event(dict(event)))
             if self.config["notify"]:
                 asyncio.create_task(self._notify_event(event))
         return event
@@ -1123,15 +1172,79 @@ class VisionAI:
                     print("EAC Vision AI: notifica non inviata: " + type(exc).__name__, flush=True)
 
     async def _send_ha_event(self, event: dict):
+        zone = self.cam_config(event["cam"]).get("zone")
+        active = self.config["zones_only"]
+        inside = in_zone(zone, event) if zone else None
+        if active and inside is False:
+            return
+        data = {"camera_id": event["cam"], "camera_name": event["camName"],
+                "label": event["label"], "score": event["score"], "start": event["start"],
+                "event_id": event["id"], "zones_only": active, "in_zone": inside}
         try:
-            async with self.vision.session.post(core.HA_REST + "/events/eac_vision_ai",
-                    json={"camera_id": event["cam"], "camera_name": event["camName"],
-                          "label": event["label"], "score": event["score"], "start": event["start"],
-                          "event_id": event["id"]},
+            async with self.vision.session.post(core.HA_REST + "/events/eac_vision_ai", json=data,
                     headers={"Authorization": "Bearer " + self.vision.token}) as response:
+                response.raise_for_status()
                 await response.read()
-        except Exception:
-            pass
+        except Exception as exc:
+            print("EAC Vision AI: invio evento HA", type(exc).__name__, flush=True)
+
+    def sensor_states(self, stopping=False):
+        now = int(time.time() * 1000)
+        for cid, cam in self.vision.configured():
+            cfg = self.cam_config(cid)
+            rt = self.runtime.get(cid, {})
+            available = (not stopping and self.config["enabled"] and cfg["detect"]
+                         and rt.get("watching") and now - rt.get("last_infer", 0) < 30000)
+            active = set()
+            zone = cfg.get("zone") if self.config["zones_only"] else None
+            if available:
+                for label, track in rt.get("tracks", {}).items():
+                    event = track.get("event")
+                    if (event and not event["end"] and cfg.get(label) and now - track["last"] <= 8000
+                            and in_zone(zone, event)):
+                        active.add(label)
+            name = re.sub(r"\s+(?:CS-\S+\s+)?mainStream$", "", cam["name"], flags=re.I)
+            for label in ("rilevamento", *LABELS):
+                entity = "binary_sensor.eac_vision_" + cid + "_" + label
+                on = bool(active) if label == "rilevamento" else label in active
+                state = ("on" if on else "off") if available else "unavailable"
+                yield entity, {"state": state, "attributes": {
+                    "friendly_name": "EAC Vision · " + name + " · " + label.capitalize(),
+                    "device_class": "motion", "camera_id": cid, "tipo": label}}
+
+    async def write_sensors(self, stopping=False):
+        states = dict(self.sensor_states(stopping))
+        for entity in self.sensor_sent.keys() - states.keys():
+            states[entity] = dict(self.sensor_sent[entity], state="unavailable")
+        gate = asyncio.Semaphore(4)
+        async def send(entity, payload):
+            async with gate:
+                try:
+                    async with self.vision.session.post(core.HA_REST + "/states/" + entity,
+                            headers={"Authorization": "Bearer " + self.vision.token},
+                            json=payload, timeout=aiohttp.ClientTimeout(total=4)) as response:
+                        response.raise_for_status()
+                        await response.read()
+                    self.sensor_sent[entity] = payload
+                except (aiohttp.ClientError, asyncio.TimeoutError):
+                    self.sensor_sent.pop(entity, None)
+        await asyncio.gather(*(send(k, v) for k, v in states.items() if self.sensor_sent.get(k) != v))
+
+    async def sync_sensors(self):
+        check = time.monotonic() + 60
+        while True:
+            self.sensor_sync.clear()
+            if time.monotonic() >= check:
+                # Restore virtual sensors if HA restarted separately.
+                for key in list(self.sensor_sent):
+                    if key not in self.vision.states:
+                        self.sensor_sent.pop(key)
+                check = time.monotonic() + 60
+            await self.write_sensors()
+            try:
+                await asyncio.wait_for(self.sensor_sync.wait(), 1)
+            except asyncio.TimeoutError:
+                pass
 
     def close_event(self, track):
         event = track["event"]
@@ -1247,7 +1360,7 @@ class VisionAI:
             runtime = self.runtime.get(cid, {})
             cams[cid] = {"name": cam["name"], "detect": cfg["detect"], "sensitivity": cfg["sensitivity"],
                          "idle_interval_ms": cfg["idle_interval_ms"], "online": online.get(cid),
-                         "zone": cfg.get("zone"),
+                         "zone": zone_bounds(cfg.get("zone")), "zone_points": zone_points(cfg.get("zone")),
                          "labels": {label: cfg[label] for label in LABELS}, "watching": runtime.get("watching", False),
                          "error": runtime.get("error", ""), "motion": runtime.get("motion", False),
                          "source": "Profilo ONVIF leggero" if cid in self.low_streams else "Profilo principale",
@@ -1278,6 +1391,7 @@ class VisionAI:
         return self.state()
 
     def reset_zone_tracks(self, cid):
+        self.sensor_sync.set()
         runtime = self.runtime.get(cid)
         if runtime:
             for track in runtime["tracks"].values():

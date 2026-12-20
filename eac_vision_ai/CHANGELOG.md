@@ -1,3 +1,8 @@
+## 0.2.44
+
+- Zone poligonali modificabili con trascinamento dei vertici, dei lati e dell’intera area. Le vecchie zone rettangolari restano valide.
+- Quattro sensori binari Home Assistant per telecamera, alimentati dai rilevamenti filtrati.
+
 ## 0.2.43
 
 - Un interruttore Solo zone AI sul server, sui visori e in Home Assistant. Le telecamere senza zona mantengono il rilevamento sull'intera immagine.

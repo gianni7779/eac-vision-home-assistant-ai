@@ -624,6 +624,79 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(ai.VisionAI(self.vision).config["zones_only"], value)
             self.assertEqual((await self.lan.post(url, json=dict(body, zone=None))).status, 403)
 
+    async def test_polygon_zone_and_legacy_viewers(self):
+        detector = self.vision.ai = ai.VisionAI(self.vision)
+        poly = [[.1,.1],[.9,.1],[.9,.4],[.4,.4],[.4,.9],[.1,.9]]
+        state = detector.set({"cam": self.cid, "zone": poly})["cams"][self.cid]
+        self.assertEqual(state["zone"], [.1,.1,.9,.9])
+        self.assertEqual(state["zone_points"], poly)
+        self.assertEqual(ai.VisionAI(self.vision).cam_config(self.cid)["zone"], poly)
+        self.assertTrue(ai.in_zone(poly, {"box": [.1,.1,.2,.6]}))
+        self.assertFalse(ai.in_zone(poly, {"box": [.6,.1,.2,.6]}))
+        self.assertTrue(ai.in_zone(poly, {"box": [.3,.1,.2,.6]}))
+        for bad in ([[0,0],[1,1],[0,1],[1,0]], [[0,0],[1,1],[.5,.5]],
+                    [[0,0],[1,0],[1,0]], [[0,0],[1,0],[1,2]]):
+            with self.assertRaises(ValueError):
+                detector.set({"cam":self.cid,"zone":bad})
+        self.assertEqual(detector.cam_config(self.cid)["zone"], poly)
+
+    async def test_ha_sensors_filtered_like_events(self):
+        detector = self.vision.ai = ai.VisionAI(self.vision)
+        detector.set({"cam":self.cid, "zone":[[0,0],[1,0],[0,1]]})
+        detector.set_zones(True)
+        now = int(time.time()*1000)
+        rt = detector.runtime[self.cid] = dict(tracks={}, watching=True, last_infer=now,
+                                                counts=dict.fromkeys(ai.LABELS,0))
+        frame = np.zeros((360,640,3), dtype=np.uint8)
+        mask = np.ones((90,160), dtype=bool)
+        def detect(x):
+            detector.follow(self.cid, frame, mask, now, [dict(label="persona", score=.91, box=[x,.05,.2,.6])])
+        def states():
+            return {v["attributes"]["tipo"]:v["state"] for k,v in detector.sensor_states()
+                    if v["attributes"]["camera_id"] == self.cid}
+        detect(.7)
+        self.assertEqual(set(states().values()), {"off"})
+        self.assertFalse(detector.events())
+        detect(.1)
+        self.assertEqual(states(),dict(persona="on",rilevamento="on",veicolo="off",animale="off"))
+        rt["tracks"]["persona"]["last"] -= 9000
+        self.assertEqual(set(states().values()), {"off"})
+        detector.set_zones(False)
+        detect(.7)
+        self.assertEqual(states()["persona"], "on")
+        detector.set_zones(True)
+        self.assertEqual(set(states().values()), {"off"})
+        rt["watching"] = False
+        self.assertEqual(set(states().values()), {"unavailable"})
+
+    async def test_ha_sensor_delivery(self):
+        sent = {}
+        async def receive(request):
+            sent[request.path] = await request.json()
+            return web.json_response({},status=201)
+        app = web.Application()
+        app.router.add_post("/api/{path:.*}",receive)
+        fake = TestServer(app)
+        await fake.start_server()
+        detector = self.vision.ai = ai.VisionAI(self.vision)
+        self.vision.token = "test"
+        try:
+            async with aiohttp.ClientSession() as session:
+                self.vision.session = session
+                with patch.object(core,"HA_REST",str(fake.make_url("/api")).rstrip("/")):
+                    detector.runtime[self.cid] = dict(tracks={},watching=True,last_infer=int(time.time()*1000))
+                    await detector.write_sensors()
+                    key = "/api/states/binary_sensor.eac_vision_" + self.cid + "_persona"
+                    self.assertEqual(sent[key]["state"],"off")
+                    sent.clear()
+                    await detector.write_sensors()
+                    self.assertFalse(sent)
+                    await detector.write_sensors(stopping=True)
+                    self.assertEqual(sent[key]["state"],"unavailable")
+        finally:
+            self.vision.session = None
+            await fake.close()
+
     async def test_ai_zone_config(self):
         detector = self.vision.ai = ai.VisionAI(self.vision)
         for bad in ([0, 0, 1], [0, 0, 2, 1], [0, 1, 1, .2], [False, 0, 1, 1]):

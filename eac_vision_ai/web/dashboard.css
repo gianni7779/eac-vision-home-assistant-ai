@@ -219,6 +219,15 @@ dialog.zone-editor {width:min(94vw,860px);max-height:94dvh;padding:18px;overflow
 .zone-editor p {margin:10px 0;color:#c3dceb;line-height:1.4;font-size:.92rem}
 .zone-frame {position:relative;width:fit-content;max-width:100%;margin:auto;overflow:hidden;touch-action:none;user-select:none;cursor:crosshair}
 .zone-frame img {display:block;max-height:52vh;max-width:100%;width:auto;height:auto;pointer-events:none}
-.zone-frame span {position:absolute;box-sizing:border-box;border:2px solid #5affcb;background:#00ffc817;box-shadow:0 0 0 200vmax #02081199;pointer-events:none}
+.zone-frame svg,.zone-frame .handles {position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.zone-frame path {fill:#02081199}
+.zone-frame polyline {stroke:#5affcb;stroke-width:3;fill:none;stroke-linejoin:round}
+.zone-frame i {position:absolute;width:15px;height:15px;border-radius:50%;border:2px solid #073137;background:#5affcb;box-shadow:0 0 0 1px white;transform:translate(-50%,-50%)}
+.zone-frame i.first {background:#ffc857}
+.zone-editor .zone-tools {justify-content:center;gap:6px;margin-top:6px}
+.zone-editor .zone-tools button {padding:5px 9px;font-size:.88rem}
+.zone-editor button:disabled {opacity:.45}
+.zone-editor [hidden] {display:none!important}
+.zone-editor .zone-frame {cursor:crosshair}
 .zone-actions {margin-top:16px;justify-content:flex-end}
 .zone-actions .reload {margin-right:auto}

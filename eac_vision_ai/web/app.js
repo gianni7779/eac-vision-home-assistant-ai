@@ -1260,10 +1260,12 @@ function editZone(id,cam){
   dialog.innerHTML=`
     <div class="eyebrow">ZONA DI RILEVAMENTO AI</div>
     <h2></h2>
-    <p>Trascina da un angolo a quello opposto. Includi il punto in cui poggiano i piedi o le ruote. Se sposti la telecamera, ricontrolla la zona.</p>
-    <div class="zone-frame"><img alt="Anteprima della telecamera" draggable="false"><span hidden></span></div>
+    <p>Tocca almeno tre punti del contorno, poi chiudi la forma. Trascina un punto per correggerlo o l’interno per spostare tutta la zona. Includi il pavimento dove poggiano piedi o ruote.</p>
+    <div class="zone-frame"><img alt="Anteprima della telecamera" draggable="false"><svg viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true"><path fill-rule="evenodd"/><polyline vector-effect="non-scaling-stroke"/></svg><div class="handles"></div></div>
     <p role="status">Caricamento anteprima…</p>
-    <p>Il filtro si attiva con il comando generale Solo zone AI.</p>
+    <div class="zone-actions zone-tools">
+      <button class="finish">Chiudi forma</button><button class="undo">Indietro</button><button class="clear">Ridisegna</button>
+    </div>
     <div class="zone-actions">
       <button class="reload">Aggiorna immagine</button>
       <button class="cancel">Annulla</button>
@@ -1271,16 +1273,34 @@ function editZone(id,cam){
     </div>`;
   const find=selector=>dialog.querySelector(selector);
   find('h2').textContent=cam.name;
-  const frame=find('.zone-frame'), rect=find('span'), status=find('[role=status]');
-  const save=find('.primary'), cancel=find('.cancel');
-
-  let zone=cam.zone, start=null, ready=false, busy=false;
-  function paint(area){
-    rect.hidden=!area;
-    if(!area)return;
-    const [x,y,r,b]=area;
-    Object.assign(rect.style,{left:x*100+'%',top:y*100+'%',width:(r-x)*100+'%',height:(b-y)*100+'%'});
+  const frame=find('.zone-frame'), handles=find('.handles'), status=find('[role=status]');
+  const save=find('.primary'), cancel=find('.cancel'), finish=find('.finish');
+  let zone=cam.zone_points||[], closed=zone.length>=3, start=null, ready=false, busy=false;
+  const history=[];
+  function snapshot(){return {zone:zone.map(p=>p.slice()),closed}}
+  function restore(old){zone=old.zone;closed=old.closed;paint()}
+  function remember(old){history.push(old);if(history.length>60)history.shift()}
+  function paint(){
+    const coords=zone.map(p=>p.join(','));
+    find('polyline').setAttribute('points',(closed?coords.concat(coords[0]):coords).join(' '));
+    find('path').setAttribute('d',closed?'M0 0H1V1H0Z M'+coords.join(' L')+' Z':'');
+    handles.replaceChildren(...zone.map(([x,y],i)=>{
+      const dot=document.createElement('i');
+      dot.style.left=(100*x)+'%';dot.style.top=(100*y)+'%';
+      if(!closed && i===0)dot.className='first';
+      return dot;
+    }));
+    finish.hidden=closed;
+    finish.disabled=busy||!ready||zone.length<3||!!start;
+    find('.undo').disabled=busy||!history.length||!!start;
+    find('.clear').disabled=busy||!zone.length||!!start;
+    find('.reload').disabled=busy||!!start;
+    save.disabled=busy||!ready||zone.length<3||!!start;
+    if(ready)status.textContent=closed?'Trascina un lato per aggiungere un punto. Ricontrolla la zona dopo aver mosso la telecamera.':zone.length+' / 32 punti · Tocca il primo punto per chiudere.';
   }
+  finish.onclick=()=>{remember(snapshot());closed=true;paint()};
+  find('.clear').onclick=()=>{remember(snapshot());zone=[];closed=false;paint()};
+  find('.undo').onclick=()=>{if(history.length)restore(history.pop())};
   function refresh(){
     ready=false;save.disabled=true;frame.hidden=true;
     status.textContent='Caricamento anteprima…';
@@ -1289,8 +1309,7 @@ function editZone(id,cam){
     find('img').replaceWith(img);
     img.onload=()=>{
       if(img!==find('img'))return;
-      frame.hidden=false;ready=true;paint(zone);save.disabled=!zone;
-      status.textContent=zone?'Trascina per ridisegnare la zona.':'Disegna la zona sull’immagine.';
+      frame.hidden=false;ready=true;paint();
     };
     img.onerror=()=>{if(img===find('img'))status.textContent='Anteprima non disponibile. Riprova con Aggiorna immagine.'};
     img.src=apiUrl('api/snapshot/'+encodeURIComponent(id)+'?t='+Date.now());
@@ -1300,33 +1319,69 @@ function editZone(id,cam){
     const clamp=n=>Math.min(1,Math.max(0,n));
     return [clamp((e.clientX-bounds.left)/bounds.width),clamp((e.clientY-bounds.top)/bounds.height)];
   }
-  function area(e){
-    const [x,y]=point(e);
-    return [Math.min(start.x,x),Math.min(start.y,y),Math.max(start.x,x),Math.max(start.y,y)];
+  function hit([x,y]){
+    const {width:w,height:h}=frame.getBoundingClientRect();
+    let inside=false, closest=17, index=-1, edge=-1, distance=11;
+    zone.forEach(([a,b],i)=>{
+      const d=Math.hypot((x-a)*w,(y-b)*h);
+      if(d<closest){index=i;closest=d}
+      if(!closed)return;
+      const [c,d2]=zone[(i+1)%zone.length];
+      if((b>y)!==(d2>y) && x<(c-a)*(y-b)/(d2-b)+a)inside=!inside;
+      const u=(c-a)*w,v=(d2-b)*h;
+      const t=Math.max(0,Math.min(1,((x-a)*w*u+(y-b)*h*v)/(u*u+v*v||1)));
+      const dist=Math.hypot((x-a)*w-t*u,(y-b)*h-t*v);
+      if(dist<distance){edge=i;distance=dist}
+    });
+    return {index,edge,inside};
   }
   frame.onpointerdown=e=>{
     if(!ready||busy||start||e.button!==0)return;
-    const [x,y]=point(e);
-    frame.setPointerCapture(e.pointerId);
-    start={x,y,id:e.pointerId};save.disabled=true;
+    const pos=point(e), old=snapshot();
+    let {index,edge,inside}=hit(pos);
+    const closeTap=index===0&&!closed&&zone.length>=3;
+    if(index<0){
+      if(!closed || (edge>=0 && zone.length<32)){
+        if(zone.length>=32){status.textContent='Limite di 32 punti. Chiudi la forma.';return}
+        index=closed?edge+1:zone.length;
+        zone.splice(index,0,pos);
+      }else if(!inside){status.textContent='Trascina dall’interno oppure scegli Ridisegna.';return}
+    }
+    start={id:e.pointerId,pos,old,index,closeTap,sx:e.clientX,sy:e.clientY};
+    frame.setPointerCapture(e.pointerId);paint();
   };
-  frame.onpointermove=e=>{if(start?.id===e.pointerId)paint(area(e))};
+  function drag(e){
+    if(start?.id!==e.pointerId)return;
+    const [x,y]=point(e);
+    const {old,index,pos}=start;
+    if(index>=0){
+      if(!start.closeTap||Math.hypot(e.clientX-start.sx,e.clientY-start.sy)>5){
+        start.closeTap=false;zone[index]=[x,y];
+      }
+    }else{
+      const shift=[x,y].map((v,k)=>{
+        const values=old.zone.map(p=>p[k]);
+        return Math.max(-Math.min(...values),Math.min(1-Math.max(...values),v-pos[k]));
+      });
+      zone=old.zone.map(([a,b])=>[a+shift[0],b+shift[1]]);
+    }
+    paint();
+  }
+  frame.onpointermove=drag;
   frame.onpointerup=e=>{
     if(start?.id!==e.pointerId)return;
-    const next=area(e);
-    if(next[2]-next[0]>=.01 && next[3]-next[1]>=.01){
-      zone=next;status.textContent='Zona selezionata. Salva per confermare.';
-    }else status.textContent='Selezione troppo piccola. Trascina per ridisegnare.';
-    start=null;paint(zone);save.disabled=!zone;
+    drag(e);
+    if(start.closeTap)closed=true;
+    remember(start.old);start=null;paint();
   };
-  frame.onlostpointercapture=()=>{if(start){start=null;paint(zone);save.disabled=!zone}};
+  frame.onlostpointercapture=()=>{if(start){const old=start.old;start=null;restore(old)}};
   find('.reload').onclick=refresh;
   cancel.onclick=()=>dialog.close();
   dialog.oncancel=e=>{if(busy)e.preventDefault()};
   dialog.onclose=()=>dialog.remove();
   save.onclick=async()=>{
-    if(!ready||!zone||busy)return;
-    busy=true;save.disabled=cancel.disabled=find('.reload').disabled=true;
+    if(!ready||zone.length<3||busy||start)return;
+    busy=true;cancel.disabled=true;paint();
     try{
       const data=await request('api/ai/config',{method:'POST',headers:{'Content-Type':'application/json'},
         body:JSON.stringify({cam:id,zone})});
@@ -1334,8 +1389,7 @@ function editZone(id,cam){
       dialog.close();toast('Zona salvata');
       await loadAISettings();
     }catch(error){
-      status.textContent=error.message;
-      busy=false;save.disabled=cancel.disabled=find('.reload').disabled=false;
+      busy=false;cancel.disabled=false;paint();status.textContent=error.message;
     }
   };
   document.body.append(dialog);dialog.showModal();refresh();
