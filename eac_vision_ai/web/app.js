@@ -1211,7 +1211,7 @@ function showDetectionToast(ev){
   hideDetectionToast();
   const card=document.createElement('div');card.id='detection-toast-card';
   const body=document.createElement('div');body.className='detection-toast-body';
-  const strong=document.createElement('strong');strong.textContent=({persona:'Persona',veicolo:'Veicolo',animale:'Animale'})[ev.label]||'Movimento';
+  const strong=document.createElement('strong');strong.textContent=ev.zones_only?'Possibile intrusione':({persona:'Persona',veicolo:'Veicolo',animale:'Animale'})[ev.label]||'Movimento';
   const small=document.createElement('small');small.textContent=ev.camName+' · '+new Date(ev.start).toLocaleTimeString('it-IT')+' · tocca per il live';
   body.append(strong,small);card.append(body);
   card.addEventListener('click',()=>{hideDetectionToast();setPage('live');openCameraDetail(ev.cam)});
@@ -1219,18 +1219,20 @@ function showDetectionToast(ev){
   detectionToastTimer=setTimeout(hideDetectionToast,10000);
 }
 async function pollDetections(){
-  if(!detectionToastEnabled())return;
+  const normal=detectionToastEnabled(), override=localStorage.getItem('eac-zone-alerts')==='1';
+  if(!normal&&!override)return;
   try{
     const events=await request('api/ai/events?limit=5');
-    if(!events.length)return;
-    if(!detectionToastReady){detectionToastReady=true;detectionToastLast=events[0].id;return} // primo giro: solo segna
-    const newest=events[0];
-    if(newest.id===detectionToastLast||newest.start<Date.now()-60000)return;
+    if(!detectionToastReady){detectionToastReady=true;detectionToastLast=events[0]?.id||'';return} // primo giro: solo segna
+    const newest=events.find(e=>e.zones_only ? e.label==='persona' && (normal||override) : normal);
+    if(!newest||newest.id===detectionToastLast||newest.start<Date.now()-60000)return;
     detectionToastLast=newest.id;
     showDetectionToast(newest);
   }catch(error){/* il rilevamento può essere spento: si riprova */}
 }
 setInterval(pollDetections,10000);pollDetections();
+$('zone-alerts').checked=localStorage.getItem('eac-zone-alerts')==='1';
+$('zone-alerts').onchange=e=>localStorage.setItem('eac-zone-alerts',e.target.checked?'1':'0');
 $('detection-toast').checked=detectionToastEnabled();
 $('detection-toast').addEventListener('change',event=>{localStorage.setItem('eac-detection-toast',event.target.checked?'1':'0');if(!event.target.checked)hideDetectionToast()});
 // finestra o scheda abbandonata con un tasto PTZ premuto: si ferma subito
