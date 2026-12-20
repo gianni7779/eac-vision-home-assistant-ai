@@ -1,3 +1,7 @@
+## 0.2.42
+
+- Impostazioni AI con zona rettangolare indipendente per telecamera. Il filtro si applica prima della creazione degli eventi e delle notifiche. Le registrazioni restano integrali.
+
 ## 0.2.41
 
 - Contatori di stabilità nel pannello AI. Conferme fino a 6 s anche con carico alto. Scansioni periodiche audio e latenza fuori dal ciclo video.

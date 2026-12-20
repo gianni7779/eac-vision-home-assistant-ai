@@ -13,3 +13,9 @@ Nelle impostazioni trovi anche uso di CPU/memoria del servizio, spazio usato dai
 Per usare i client fuori casa con Tailscale, installa Tailscale sia sul mini PC HA sia sul dispositivo da cui guardi; inserisci nell'app l'IP Tailscale `100.x.y.z` del mini PC, porta 8767 e il codice client. Nella rete locale puoi anche aprire la dashboard web direttamente su `http://IP_DI_HOME_ASSISTANT:8099`: inserisci lo stesso codice delle app e si apre EAC Vision senza passare dal pannello HA. DuckDNS da solo apre Home Assistant ma non inoltra l'API NVR: serve un proxy HTTPS che inoltri `/eacnvr/` e i WebSocket. Non pubblicare le porte 8099/8767 direttamente su Internet.
 
 Questa edizione è separata da quella senza AI per Raspberry Pi. Le due app hanno dati di configurazione separati. Evita di registrare le stesse camere con entrambe sullo stesso Home Assistant.
+
+## Zona di rilevamento AI
+
+In Impostazioni, nella scheda della telecamera sotto Rilevamento AI, premi **Disegna zona** e trascina sull’immagine da un angolo a quello opposto. Includi il pavimento davanti alla porta. Il punto usato è il centro del bordo inferiore del riquadro del soggetto. Seleziona **Solo nella zona** e premi **Salva zona**. Lo stesso interruttore nella scheda permette di spegnere e riattivare il filtro senza ridisegnarlo.
+
+La zona è fissa rispetto all’immagine. Ricontrollala dopo aver mosso una PTZ. Per funzionare richiede l’AI e il rilevamento della categoria attivi. Il filtro riguarda i nuovi eventi e gli avvisi di EAC Vision AI su tutti i visori. Il video resta intero e le notifiche autonome del produttore restano indipendenti.

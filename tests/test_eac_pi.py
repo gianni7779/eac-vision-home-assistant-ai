@@ -610,6 +610,64 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
         remote = await (await self.lan.get("/eacnvr/state?key=" + self.vision.client_key)).json()
         self.assertIn(self.cid, remote["cams"])
 
+    async def test_ai_zone_config(self):
+        self.vision.ai = ai.VisionAI(self.vision)
+        async def change(**kw):
+            return await self.ingress.post("/api/ai/config", json=dict(cam=self.cid, **kw))
+        self.assertEqual((await change(zone_enabled=True)).status, 400)
+        for bad in ([0, 0, 1], [0, 0, 2, 1], [0, 1, 1, .2], [False, 0, 1, 1]):
+            self.assertEqual((await change(zone=bad)).status, 400)
+        zone = [.1, .6, .5, .95]
+        result = await change(zone=zone, zone_enabled=True)
+        self.assertTrue((await result.json())["cams"][self.cid]["zone_enabled"])
+        self.assertFalse(self.vision.ai.cam_config("other").get("zone_enabled", False))
+        self.assertEqual((await change(zone_enabled=False)).status, 200)
+        saved = ai.VisionAI(self.vision).cam_config(self.cid)
+        self.assertEqual(saved["zone"], zone)
+        self.assertFalse(saved["zone_enabled"])
+        self.assertEqual((await change(zone_enabled=True)).status, 200)
+
+    async def test_ai_zone_events(self):
+        detector = self.vision.ai = ai.VisionAI(self.vision)
+        runtime = detector.runtime[self.cid] = {"counts": dict.fromkeys(ai.LABELS, 0), "tracks": {}}
+        detector.set(dict(cam=self.cid, zone=[.1, .6, .5, .95], zone_enabled=True))
+        frame = np.zeros((360, 640, 3), dtype=np.uint8)
+        mask = np.ones((90, 160), dtype=bool)
+        at = int(time.time() * 1000)
+        outside = [{"label": label, "score": .99, "box": [.4, .1, .4, .7]} for label in ai.LABELS]
+        for offset in (0, 400):
+            detector.follow(self.cid, frame, mask, at + offset, outside)
+        self.assertFalse(runtime["tracks"])
+        self.assertFalse(detector.events())
+        inside = {"label": "persona", "score": .88, "box": [.2, .1, .3, .7]}
+        detector.follow(self.cid, frame, mask, at + 800, outside + [inside])
+        self.assertEqual(detector.events()[0]["box"], inside["box"])
+        detector.set(dict(cam=self.cid, zone_enabled=False))
+        self.assertTrue(detector.events()[0]["end"])
+        self.assertFalse(runtime["tracks"])
+        detector.follow(self.cid, frame, mask, at + 1200, outside[:1])
+        self.assertEqual(len(detector.events()), 2)
+
+    async def test_ai_zone_verification(self):
+        detector = self.vision.ai = ai.VisionAI(self.vision)
+        detector.runtime[self.cid] = {"counts": dict.fromkeys(ai.LABELS, 0), "tracks": {}}
+        detector.set(dict(cam=self.cid, zone=[.1, .1, .5, .95], zone_enabled=True))
+        frame = np.zeros((360, 640, 3), dtype=np.uint8)
+        mask = np.ones((90, 160), dtype=bool)
+        inside = {"label": "veicolo", "score": .95, "box": [.2, .1, .3, .7]}
+        at = int(time.time() * 1000)
+        for i in range(4):
+            steps = detector._tracking(self.cid, frame, mask, at + 400*i, [inside])
+            if i % 2 == 0:
+                self.assertIsNone(next(steps, None))
+                continue
+            self.assertEqual(next(steps), inside)
+            if i == 3:
+                detector.set(dict(cam=self.cid, zone=[.6, .1, .9, .95]))
+            with self.assertRaises(StopIteration):
+                steps.send(dict(inside, box=[.7, .1, .2, .7], label="persona"))
+        self.assertFalse(detector.events())
+
     async def test_ai_person_crossing_creates_event_on_two_close_frames(self):
         self.vision.ai = ai.VisionAI(self.vision)
         detector = self.vision.ai

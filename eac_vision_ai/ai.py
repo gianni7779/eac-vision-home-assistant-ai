@@ -330,6 +330,27 @@ def parked(memory: dict, label: str, box: list[float]) -> bool:
                                       and iou(s["box"], box) > .6 for s in memory.get(label, []))
 
 
+def validate_zone(zone):
+    if zone is None:
+        return None
+    if not isinstance(zone, list) or len(zone) != 4 or any(
+            type(n) not in (int, float) or not 0 <= n <= 1 for n in zone):
+        raise ValueError("Zona non valida")
+    left, top, right, bottom = zone
+    if right <= left or bottom <= top:
+        raise ValueError("Disegna una zona valida")
+    return zone
+
+
+def in_zone(cfg, det):
+    if not cfg.get("zone_enabled"):
+        return True
+    left, top, right, bottom = cfg["zone"]
+    x, y, w, h = det["box"]
+    # Ground contact in normalized full-frame coordinates, including zoom checks.
+    return left <= x + w / 2 <= right and top <= min(1., y + h) <= bottom
+
+
 class VisionAI:
     reconcile_interval = 5
 
@@ -767,6 +788,7 @@ class VisionAI:
                 if item is None:
                     continue
                 frame, mask, at, idle = item
+                zone_revision = self.runtime[cid].get("zone_revision", 0)
                 focus = self.focus.pop(cid, None)
                 runtime = self.runtime[cid]
                 full_due = at - runtime.get("last_full", 0) >= int(self.cam_config(cid)["idle_interval_ms"])
@@ -790,6 +812,8 @@ class VisionAI:
                     runtime["error"] = ""
                 runtime["inferences"] += 1
                 try:
+                    if runtime.get("zone_revision", 0) != zone_revision:
+                        continue
                     steps = self._tracking(cid, frame, mask, at, detections, idle=idle)
                     best = next(steps, None)
                     while best is not None:
@@ -845,7 +869,7 @@ class VisionAI:
         cfg = self.cam_config(cid)
         shift = (-.1, 0, .1)[int(cfg["sensitivity"])]
         changed = False
-        detections = prefer_people(detections)
+        detections = prefer_people([d for d in detections if in_zone(cfg, d)])
         # A detection over an event already running of another kind (the cat that
         # sometimes "looks like" a person) belongs to that event.
         used: set[int] = set()
@@ -914,6 +938,11 @@ class VisionAI:
                 # (una persona di notte scambiata per auto/moto diventa un evento persona).
                 if best["box"][3] < SMALL_H or label == "veicolo":
                     seen = yield best
+                    if tracks is not runtime["tracks"]:
+                        return  # the area changed during the asynchronous confirmation
+                    if seen is not None and not in_zone(cfg, seen):
+                        track.update(hits=0)
+                        continue
                     if seen is None or not cfg.get(seen["label"], False):
                         # From close up it is nothing convincing: no event.
                         track.update(hits=0, reject_until=at + 6000)
@@ -1039,19 +1068,22 @@ class VisionAI:
         except Exception:
             pass
 
+    def close_event(self, track):
+        event = track["event"]
+        event["end"] = track["last"]
+        path = self.event_root / datetime.fromtimestamp(event["start"] / 1000).strftime("%Y-%m-%d") / "eventi.jsonl"
+        try:
+            with path.open("a", encoding="utf-8") as out:
+                out.write(json.dumps(event, ensure_ascii=False) + "\n")
+        except OSError as exc:
+            print("EAC Vision AI: chiusura evento: " + type(exc).__name__, flush=True)
+
     def expire(self):
         now = int(time.time() * 1000)
         for runtime in self.runtime.values():
             for label, track in list(runtime["tracks"].items()):
                 if track["event"] and now - track["last"] > 8000:
-                    event = track["event"]
-                    event["end"] = track["last"]
-                    path = self.event_root / datetime.fromtimestamp(event["start"] / 1000).strftime("%Y-%m-%d") / "eventi.jsonl"
-                    try:
-                        with path.open("a", encoding="utf-8") as out:
-                            out.write(json.dumps(event, ensure_ascii=False) + "\n")
-                    except OSError as exc:
-                        print("EAC Vision AI: chiusura evento: " + type(exc).__name__, flush=True)
+                    self.close_event(track)
                     runtime["tracks"].pop(label)
                     self.changed()
                 elif not track["event"] and now - track["last"] > 6000 and now > track.get("reject_until", 0):
@@ -1150,6 +1182,7 @@ class VisionAI:
             runtime = self.runtime.get(cid, {})
             cams[cid] = {"name": cam["name"], "detect": cfg["detect"], "sensitivity": cfg["sensitivity"],
                          "idle_interval_ms": cfg["idle_interval_ms"], "online": online.get(cid),
+                         "zone": cfg.get("zone"), "zone_enabled": cfg.get("zone_enabled", False),
                          "labels": {label: cfg[label] for label in LABELS}, "watching": runtime.get("watching", False),
                          "error": runtime.get("error", ""), "motion": runtime.get("motion", False),
                          "source": "Profilo ONVIF leggero" if cid in self.low_streams else "Profilo principale",
@@ -1179,6 +1212,34 @@ class VisionAI:
         return self.state()
 
     def set(self, body: dict) -> dict:
+        if "zone" in body or "zone_enabled" in body:
+            cid = body.get("cam")
+            if cid not in self.vision.config["cameras"] or set(body) - {"cam", "zone", "zone_enabled"}:
+                raise ValueError("Seleziona una telecamera per la zona")
+            cfg = self.cam_config(cid)
+            zone = validate_zone(body.get("zone", cfg.get("zone")))
+            enabled = body.get("zone_enabled", cfg.get("zone_enabled", False))
+            if not isinstance(enabled, bool) or (enabled and zone is None):
+                raise ValueError("Prima disegna una zona")
+            updated = dict(cfg, zone=zone, zone_enabled=enabled)
+            self.config["cams"][cid] = updated
+            try:
+                self.save()
+            except Exception:
+                self.config["cams"][cid] = cfg
+                raise
+            runtime = self.runtime.get(cid)
+            if runtime and (zone if enabled else None) != (cfg.get("zone") if cfg.get("zone_enabled") else None):
+                for track in runtime["tracks"].values():
+                    if track["event"]:
+                        self.close_event(track)
+                runtime.update(tracks={}, static={}, counts=dict.fromkeys(LABELS, 0),
+                               zone_revision=runtime.get("zone_revision", 0) + 1)
+                self.pending.pop(cid, None)
+                self.queued.pop(cid, None)
+                self.focus.pop(cid, None)
+            self.changed()
+            return self.state()
         if "enabled" in body:
             if not isinstance(body["enabled"], bool):
                 raise ValueError("Stato AI non valido")

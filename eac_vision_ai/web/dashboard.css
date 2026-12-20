@@ -208,3 +208,17 @@ body.reorder-mode #camera-grid .tile.move-source, body.reorder-mode #camera-grid
   .event-card { grid-template-columns:96px minmax(0,1fr); }
   .event-card img { width:96px; height:96px; }
 }
+
+.zone-controls,.zone-actions {display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.zone-controls {margin-top:auto;border-top:1px solid #33516b;padding-top:10px;justify-content:space-between}
+.zone-controls label,.zone-editor label {display:flex;align-items:center;gap:7px;font-size:.92rem}
+.zone-controls button,.zone-actions button {padding:8px 12px;min-height:40px}
+dialog.zone-editor {width:min(94vw,860px);max-height:94dvh;padding:18px;overflow:auto;background:#10223a;color:#eef8ff;border:1px solid #40617e;border-radius:16px}
+.zone-editor::backdrop {background:#020811cd}
+.zone-editor h2 {margin:6px 0;font-size:1.15rem;overflow-wrap:anywhere}
+.zone-editor p {margin:10px 0;color:#c3dceb;line-height:1.4;font-size:.92rem}
+.zone-frame {position:relative;width:fit-content;max-width:100%;margin:auto;overflow:hidden;touch-action:none;user-select:none;cursor:crosshair}
+.zone-frame img {display:block;max-height:52vh;max-width:100%;width:auto;height:auto;pointer-events:none}
+.zone-frame span {position:absolute;box-sizing:border-box;border:2px solid #5affcb;background:#00ffc817;box-shadow:0 0 0 200vmax #02081199;pointer-events:none}
+.zone-actions {margin-top:16px;justify-content:flex-end}
+.zone-actions .reload {margin-right:auto}

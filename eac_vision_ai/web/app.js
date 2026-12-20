@@ -928,7 +928,9 @@ async function loadAISettings(){
       cadence.value=String(cam.idle_interval_ms||1500);
       cadence.addEventListener('change',()=>saveAI({cam:id,idle_interval_ms:Number(cadence.value)}));
       const cadenceLabel=document.createElement('label');cadenceLabel.append('Controllo senza movimento ',cadence);
-      options.append(cadenceLabel);box.append(options);list.append(box);
+      options.append(cadenceLabel);box.append(options);
+      if ('zone_enabled' in cam) box.append(zoneControls(id,cam));
+      list.append(box);
     }
   }catch(error){$('ai-status').textContent='AI non disponibile: '+error.message}
 }
@@ -1225,3 +1227,112 @@ $('detection-toast').checked=detectionToastEnabled();
 $('detection-toast').addEventListener('change',event=>{localStorage.setItem('eac-detection-toast',event.target.checked?'1':'0');if(!event.target.checked)hideDetectionToast()});
 // finestra o scheda abbandonata con un tasto PTZ premuto: si ferma subito
 window.addEventListener('blur',()=>{if(!ptzActive)return;const d=ptzActive;ptzActive='';for(const b of document.querySelectorAll('#detail-ptz button.pressed'))b.classList.remove('pressed');ptzMove(d,'stop')});
+
+
+function zoneControls(id,cam) {
+  const row=document.createElement('div');
+  row.className='zone-controls';
+  const edit=document.createElement('button');
+  edit.textContent=cam.zone?'Modifica zona':'Disegna zona';
+  edit.onclick=()=>editZone(id,cam);
+  const label=document.createElement('label');
+  const toggle=document.createElement('input');
+  toggle.type='checkbox';
+  toggle.checked=cam.zone_enabled;
+  toggle.onchange=()=>{
+    if(!cam.zone){toggle.checked=false;editZone(id,cam);return}
+    toggle.disabled=true;
+    saveAI({cam:id,zone_enabled:toggle.checked});
+  };
+  label.append(toggle,' Solo nella zona');
+  row.append(label,edit);
+  return row;
+}
+
+function editZone(id,cam){
+  const dialog=document.createElement('dialog');
+  dialog.className='zone-editor';
+  dialog.setAttribute('aria-label','Zona di rilevamento');
+  dialog.innerHTML=`
+    <div class="eyebrow">ZONA DI RILEVAMENTO AI</div>
+    <h2></h2>
+    <p>Trascina da un angolo a quello opposto. Includi il punto in cui poggiano i piedi o le ruote. Se sposti la telecamera, ricontrolla la zona.</p>
+    <div class="zone-frame"><img alt="Anteprima della telecamera" draggable="false"><span hidden></span></div>
+    <p role="status">Caricamento anteprima…</p>
+    <label><input type="checkbox"> Solo nella zona per eventi e notifiche AI</label>
+    <div class="zone-actions">
+      <button class="reload">Aggiorna immagine</button>
+      <button class="cancel">Annulla</button>
+      <button class="primary" disabled>Salva zona</button>
+    </div>`;
+  const find=selector=>dialog.querySelector(selector);
+  find('h2').textContent=cam.name;
+  const frame=find('.zone-frame'), rect=find('span'), status=find('[role=status]');
+  const enabled=find('input'), save=find('.primary'), cancel=find('.cancel');
+  enabled.checked=cam.zone?cam.zone_enabled:true;
+  let zone=cam.zone, start=null, ready=false, busy=false;
+  function paint(area){
+    rect.hidden=!area;
+    if(!area)return;
+    const [x,y,r,b]=area;
+    Object.assign(rect.style,{left:x*100+'%',top:y*100+'%',width:(r-x)*100+'%',height:(b-y)*100+'%'});
+  }
+  function refresh(){
+    ready=false;save.disabled=true;frame.hidden=true;
+    status.textContent='Caricamento anteprima…';
+    const img=new Image();
+    img.alt='Anteprima della telecamera';img.draggable=false;
+    find('img').replaceWith(img);
+    img.onload=()=>{
+      if(img!==find('img'))return;
+      frame.hidden=false;ready=true;paint(zone);save.disabled=!zone;
+      status.textContent=zone?'Trascina per ridisegnare la zona.':'Disegna la zona sull’immagine.';
+    };
+    img.onerror=()=>{if(img===find('img'))status.textContent='Anteprima non disponibile. Riprova con Aggiorna immagine.'};
+    img.src=apiUrl('api/snapshot/'+encodeURIComponent(id)+'?t='+Date.now());
+  }
+  function point(e){
+    const bounds=frame.getBoundingClientRect();
+    const clamp=n=>Math.min(1,Math.max(0,n));
+    return [clamp((e.clientX-bounds.left)/bounds.width),clamp((e.clientY-bounds.top)/bounds.height)];
+  }
+  function area(e){
+    const [x,y]=point(e);
+    return [Math.min(start.x,x),Math.min(start.y,y),Math.max(start.x,x),Math.max(start.y,y)];
+  }
+  frame.onpointerdown=e=>{
+    if(!ready||busy||start||e.button!==0)return;
+    const [x,y]=point(e);
+    frame.setPointerCapture(e.pointerId);
+    start={x,y,id:e.pointerId};save.disabled=true;
+  };
+  frame.onpointermove=e=>{if(start?.id===e.pointerId)paint(area(e))};
+  frame.onpointerup=e=>{
+    if(start?.id!==e.pointerId)return;
+    const next=area(e);
+    if(next[2]-next[0]>=.01 && next[3]-next[1]>=.01){
+      zone=next;status.textContent='Zona selezionata. Salva per confermare.';
+    }else status.textContent='Selezione troppo piccola. Trascina per ridisegnare.';
+    start=null;paint(zone);save.disabled=!zone;
+  };
+  frame.onlostpointercapture=()=>{if(start){start=null;paint(zone);save.disabled=!zone}};
+  find('.reload').onclick=refresh;
+  cancel.onclick=()=>dialog.close();
+  dialog.oncancel=e=>{if(busy)e.preventDefault()};
+  dialog.onclose=()=>dialog.remove();
+  save.onclick=async()=>{
+    if(!ready||!zone||busy)return;
+    busy=true;save.disabled=cancel.disabled=enabled.disabled=find('.reload').disabled=true;
+    try{
+      const data=await request('api/ai/config',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({cam:id,zone,zone_enabled:enabled.checked})});
+      if(data.cams[id].zone_enabled!==enabled.checked)throw Error('Aggiorna il server AI');
+      dialog.close();toast(enabled.checked?'Zona attiva':'Zona salvata e disattivata');
+      await loadAISettings();
+    }catch(error){
+      status.textContent=error.message;
+      busy=false;save.disabled=cancel.disabled=enabled.disabled=find('.reload').disabled=false;
+    }
+  };
+  document.body.append(dialog);dialog.showModal();refresh();
+}
