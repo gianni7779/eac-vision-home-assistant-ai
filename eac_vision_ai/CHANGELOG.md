@@ -1,3 +1,7 @@
+## 0.2.43
+
+- Un interruttore Solo zone AI sul server, sui visori e in Home Assistant. Le telecamere senza zona mantengono il rilevamento sull'intera immagine.
+
 ## 0.2.42
 
 - Impostazioni AI con zona rettangolare indipendente per telecamera. Il filtro si applica prima della creazione degli eventi e delle notifiche. Le registrazioni restano integrali.

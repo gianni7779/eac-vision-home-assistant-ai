@@ -342,10 +342,13 @@ def validate_zone(zone):
     return zone
 
 
-def in_zone(cfg, det):
-    if not cfg.get("zone_enabled"):
+ZONE_HELPER = "input_boolean.eac_vision_solo_zone_ai"
+
+
+def in_zone(zone, det):
+    if not zone:
         return True
-    left, top, right, bottom = cfg["zone"]
+    left, top, right, bottom = zone
     x, y, w, h = det["box"]
     # Ground contact in normalized full-frame coordinates, including zoom checks.
     return left <= x + w / 2 <= right and top <= min(1., y + h) <= bottom
@@ -373,6 +376,12 @@ class VisionAI:
             core.atomic_json(self.config_path, self.config)
         self.config.setdefault("cams", {})
         self.config.setdefault("notify", {})
+        self.config.setdefault("zones_only", False)
+        for settings in self.config["cams"].values():
+            settings.pop("zone_enabled", None)
+        self.zone_sync = asyncio.Event()
+        self.zone_pending = False
+        self.zone_linked = False
         self.detector = None
         self.last_error = ""
         self.queued = {}
@@ -425,8 +434,63 @@ class VisionAI:
     async def start(self):
         cv2.setNumThreads(1)
         self.tasks = [asyncio.create_task(self.supervise())]
+        if self.vision.token:
+            self.tasks.append(asyncio.create_task(self.sync_zone_helper()))
         for fn in (self.reconcile, self.cleanup, self.optimize_sources, self.diagnostics):
             self.tasks.append(asyncio.create_task(self.guard(fn)))
+
+    async def create_zone_helper(self):
+        async with self.vision.session.ws_connect(core.HA_WS, heartbeat=20) as ws:
+            await ws.receive_json(timeout=10)
+            await ws.send_json({"type": "auth", "access_token": self.vision.token})
+            if (await ws.receive_json(timeout=10)).get("type") != "auth_ok":
+                raise RuntimeError("Autorizzazione HA")
+            await ws.send_json({"id": 1, "type": "input_boolean/create",
+                                "name": "EAC Vision Solo zone AI", "icon": "mdi:vector-square"})
+            if not (await ws.receive_json(timeout=10)).get("success"):
+                raise RuntimeError("Creazione interruttore HA non riuscita")
+
+    async def sync_zone_helper(self):
+        # The input_boolean is restored by HA. A local change made offline wins
+        # on reconnect. State events wake this task, with polling as a fallback.
+        headers = {"Authorization": "Bearer " + self.vision.token}
+        retry_create = 0
+        while True:
+            self.zone_sync.clear()
+            delay = 30
+            try:
+                async with self.vision.session.get(core.HA_REST + "/states/" + ZONE_HELPER, headers=headers) as res:
+                    if res.status == 404 and time.monotonic() >= retry_create:
+                        retry_create = time.monotonic() + 300
+                        await self.create_zone_helper()
+                        self.zone_pending = True
+                        continue
+                    res.raise_for_status()
+                    state = (await res.json())["state"]
+                if state not in ("on", "off"):
+                    raise RuntimeError("Interruttore non disponibile")
+                if self.zone_pending:
+                    target = self.config["zones_only"]
+                    if target != (state == "on"):
+                        service = "turn_on" if target else "turn_off"
+                        async with self.vision.session.post(core.HA_REST + "/services/input_boolean/" + service,
+                                headers=headers, json={"entity_id": ZONE_HELPER}) as response:
+                            response.raise_for_status()
+                        if target != self.config["zones_only"]:
+                            continue
+                    self.zone_pending = False
+                else:
+                    self.set_zones(state == "on", from_ha=True)
+                self.zone_linked = True
+            except Exception as exc:
+                if self.zone_linked or retry_create == 0:
+                    print("EAC Vision: interruttore zone HA:", type(exc).__name__, flush=True)
+                self.zone_linked = False
+                delay = 10
+            try:
+                await asyncio.wait_for(self.zone_sync.wait(), delay)
+            except asyncio.TimeoutError:
+                pass
 
     async def guard(self, fn):
         while True:
@@ -869,7 +933,8 @@ class VisionAI:
         cfg = self.cam_config(cid)
         shift = (-.1, 0, .1)[int(cfg["sensitivity"])]
         changed = False
-        detections = prefer_people([d for d in detections if in_zone(cfg, d)])
+        zone = cfg.get("zone") if self.config["zones_only"] else None
+        detections = prefer_people([d for d in detections if in_zone(zone, d)])
         # A detection over an event already running of another kind (the cat that
         # sometimes "looks like" a person) belongs to that event.
         used: set[int] = set()
@@ -940,7 +1005,7 @@ class VisionAI:
                     seen = yield best
                     if tracks is not runtime["tracks"]:
                         return  # the area changed during the asynchronous confirmation
-                    if seen is not None and not in_zone(cfg, seen):
+                    if seen is not None and not in_zone(zone, seen):
                         track.update(hits=0)
                         continue
                     if seen is None or not cfg.get(seen["label"], False):
@@ -1182,7 +1247,7 @@ class VisionAI:
             runtime = self.runtime.get(cid, {})
             cams[cid] = {"name": cam["name"], "detect": cfg["detect"], "sensitivity": cfg["sensitivity"],
                          "idle_interval_ms": cfg["idle_interval_ms"], "online": online.get(cid),
-                         "zone": cfg.get("zone"), "zone_enabled": cfg.get("zone_enabled", False),
+                         "zone": cfg.get("zone"),
                          "labels": {label: cfg[label] for label in LABELS}, "watching": runtime.get("watching", False),
                          "error": runtime.get("error", ""), "motion": runtime.get("motion", False),
                          "source": "Profilo ONVIF leggero" if cid in self.low_streams else "Profilo principale",
@@ -1195,7 +1260,8 @@ class VisionAI:
                          **{label: runtime.get("counts", {}).get(label, 0) for label in LABELS},
                          "active": [t["event"]["id"] for t in runtime.get("tracks", {}).values() if t["event"]],
                          "last": next((e for e in self.recent if e["cam"] == cid), None)}
-        return {"health": dict(samples=self.samples, gaps=self.gaps, minutes=int((time.monotonic()-self.observed_since)/60), fps=self.fps, restarts=self.restarts, pending=len(self.pending), last_error=self.last_error), "rev": self.rev, "enabled": self.config["enabled"], "available": self.detector is not None,
+        return {"zones_only": self.config["zones_only"], "zone_helper": ZONE_HELPER if self.zone_linked else None,
+                "health": dict(samples=self.samples, gaps=self.gaps, minutes=int((time.monotonic()-self.observed_since)/60), fps=self.fps, restarts=self.restarts, pending=len(self.pending), last_error=self.last_error), "rev": self.rev, "enabled": self.config["enabled"], "available": self.detector is not None,
                 "status": self.status_text, "device": self.detector.device if self.detector else "",
                 "ms": round(self.avg_ms, 1), "inferences": self.inferences, "second_looks": self.second_looks,
                 "max_cameras": self.config["max_cameras"], "latency": int(self.vision.config.get("latency", 0) or 0),
@@ -1211,33 +1277,59 @@ class VisionAI:
                 pass
         return self.state()
 
+    def reset_zone_tracks(self, cid):
+        runtime = self.runtime.get(cid)
+        if runtime:
+            for track in runtime["tracks"].values():
+                if track["event"]:
+                    self.close_event(track)
+            runtime.update(tracks={}, static={}, counts=dict.fromkeys(LABELS, 0),
+                           zone_revision=runtime.get("zone_revision", 0) + 1)
+        self.pending.pop(cid, None)
+        self.queued.pop(cid, None)
+        self.focus.pop(cid, None)
+
+    def set_zones(self, active, from_ha=False):
+        if not isinstance(active, bool):
+            raise ValueError("Stato zone non valido")
+        previous = self.config["zones_only"]
+        if active != previous:
+            self.config["zones_only"] = active
+            try:
+                self.save()
+            except Exception:
+                self.config["zones_only"] = previous
+                raise
+            for cid, cfg in self.config["cams"].items():
+                if cfg.get("zone"):
+                    self.reset_zone_tracks(cid)
+            self.changed()
+        if not from_ha:
+            self.zone_pending = True
+            self.zone_sync.set()
+
     def set(self, body: dict) -> dict:
-        if "zone" in body or "zone_enabled" in body:
+        if "zone_enabled" in body:
+            raise ValueError("Aggiorna l’app e usa il comando generale Solo zone AI")
+        if "zones_only" in body:
+            if len(body) != 1:
+                raise ValueError("Il comando Solo zone AI vale per tutte le telecamere")
+            self.set_zones(body["zones_only"])
+            return self.state()
+        if "zone" in body:
             cid = body.get("cam")
-            if cid not in self.vision.config["cameras"] or set(body) - {"cam", "zone", "zone_enabled"}:
+            if cid not in self.vision.config["cameras"] or set(body) != {"cam", "zone"}:
                 raise ValueError("Seleziona una telecamera per la zona")
             cfg = self.cam_config(cid)
-            zone = validate_zone(body.get("zone", cfg.get("zone")))
-            enabled = body.get("zone_enabled", cfg.get("zone_enabled", False))
-            if not isinstance(enabled, bool) or (enabled and zone is None):
-                raise ValueError("Prima disegna una zona")
-            updated = dict(cfg, zone=zone, zone_enabled=enabled)
-            self.config["cams"][cid] = updated
+            zone = validate_zone(body["zone"])
+            self.config["cams"][cid] = dict(cfg, zone=zone)
             try:
                 self.save()
             except Exception:
                 self.config["cams"][cid] = cfg
                 raise
-            runtime = self.runtime.get(cid)
-            if runtime and (zone if enabled else None) != (cfg.get("zone") if cfg.get("zone_enabled") else None):
-                for track in runtime["tracks"].values():
-                    if track["event"]:
-                        self.close_event(track)
-                runtime.update(tracks={}, static={}, counts=dict.fromkeys(LABELS, 0),
-                               zone_revision=runtime.get("zone_revision", 0) + 1)
-                self.pending.pop(cid, None)
-                self.queued.pop(cid, None)
-                self.focus.pop(cid, None)
+            if self.config["zones_only"] and zone != cfg.get("zone"):
+                self.reset_zone_tracks(cid)
             self.changed()
             return self.state()
         if "enabled" in body:

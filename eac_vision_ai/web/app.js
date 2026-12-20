@@ -895,6 +895,9 @@ async function loadAISettings(){
     aiState=await request('api/ai/state');
     if(page!=='settings')return;
     $('ai-enabled').checked=aiState.enabled;
+    $('zones-only').checked=!!aiState.zones_only;
+    const defined=Object.values(aiState.cams).filter(c=>c.zone).length;
+    $('zone-info').textContent=defined+' zone configurate. Senza zona il rilevamento resta su tutta l’immagine. '+(aiState.zone_helper?'Automazioni HA: '+aiState.zone_helper:'Interruttore HA in attesa di collegamento');
     $('ai-max-cameras').value=String(aiState.max_cameras);
     $('ai-latency').value=String(aiState.latency||0);
     // le registrazioni nuove hanno l'orario giusto da sole: la correzione a mano serve solo finché restano le vecchie
@@ -929,7 +932,7 @@ async function loadAISettings(){
       cadence.addEventListener('change',()=>saveAI({cam:id,idle_interval_ms:Number(cadence.value)}));
       const cadenceLabel=document.createElement('label');cadenceLabel.append('Controllo senza movimento ',cadence);
       options.append(cadenceLabel);box.append(options);
-      if ('zone_enabled' in cam) box.append(zoneControls(id,cam));
+      if ('zone' in cam) box.append(zoneControls(id,cam));
       list.append(box);
     }
   }catch(error){$('ai-status').textContent='AI non disponibile: '+error.message}
@@ -981,6 +984,11 @@ function scheduleEventRecordingRetry(){
 }
 
 document.querySelectorAll('.nav').forEach(el=>el.addEventListener('click',()=>setPage(el.dataset.page)));
+$('zones-only').addEventListener('change',async event=>{
+  const toggle=event.target;
+  toggle.disabled=true;
+  try {await saveAI({zones_only:toggle.checked})} finally {toggle.disabled=false}
+});
 $('ai-enabled').addEventListener('change',event=>saveAI({enabled:event.target.checked}));
 $('ai-max-cameras').addEventListener('change',event=>saveAI({max_cameras:Number(event.target.value)}));
 $('ai-latency').addEventListener('change',event=>saveAI({latency:Math.max(0,Math.min(30,Number(event.target.value)||0))}));
@@ -1235,17 +1243,13 @@ function zoneControls(id,cam) {
   const edit=document.createElement('button');
   edit.textContent=cam.zone?'Modifica zona':'Disegna zona';
   edit.onclick=()=>editZone(id,cam);
-  const label=document.createElement('label');
-  const toggle=document.createElement('input');
-  toggle.type='checkbox';
-  toggle.checked=cam.zone_enabled;
-  toggle.onchange=()=>{
-    if(!cam.zone){toggle.checked=false;editZone(id,cam);return}
-    toggle.disabled=true;
-    saveAI({cam:id,zone_enabled:toggle.checked});
-  };
-  label.append(toggle,' Solo nella zona');
-  row.append(label,edit);
+  row.append(edit);
+  if(cam.zone){
+    const remove=document.createElement('button');
+    remove.textContent='Rimuovi zona';
+    remove.onclick=()=>{if(confirm('Rimuovere la zona e rilevare sull’intera immagine?'))saveAI({cam:id,zone:null})};
+    row.append(remove);
+  }
   return row;
 }
 
@@ -1259,7 +1263,7 @@ function editZone(id,cam){
     <p>Trascina da un angolo a quello opposto. Includi il punto in cui poggiano i piedi o le ruote. Se sposti la telecamera, ricontrolla la zona.</p>
     <div class="zone-frame"><img alt="Anteprima della telecamera" draggable="false"><span hidden></span></div>
     <p role="status">Caricamento anteprima…</p>
-    <label><input type="checkbox"> Solo nella zona per eventi e notifiche AI</label>
+    <p>Il filtro si attiva con il comando generale Solo zone AI.</p>
     <div class="zone-actions">
       <button class="reload">Aggiorna immagine</button>
       <button class="cancel">Annulla</button>
@@ -1268,8 +1272,8 @@ function editZone(id,cam){
   const find=selector=>dialog.querySelector(selector);
   find('h2').textContent=cam.name;
   const frame=find('.zone-frame'), rect=find('span'), status=find('[role=status]');
-  const enabled=find('input'), save=find('.primary'), cancel=find('.cancel');
-  enabled.checked=cam.zone?cam.zone_enabled:true;
+  const save=find('.primary'), cancel=find('.cancel');
+
   let zone=cam.zone, start=null, ready=false, busy=false;
   function paint(area){
     rect.hidden=!area;
@@ -1322,16 +1326,16 @@ function editZone(id,cam){
   dialog.onclose=()=>dialog.remove();
   save.onclick=async()=>{
     if(!ready||!zone||busy)return;
-    busy=true;save.disabled=cancel.disabled=enabled.disabled=find('.reload').disabled=true;
+    busy=true;save.disabled=cancel.disabled=find('.reload').disabled=true;
     try{
       const data=await request('api/ai/config',{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({cam:id,zone,zone_enabled:enabled.checked})});
-      if(data.cams[id].zone_enabled!==enabled.checked)throw Error('Aggiorna il server AI');
-      dialog.close();toast(enabled.checked?'Zona attiva':'Zona salvata e disattivata');
+        body:JSON.stringify({cam:id,zone})});
+      if(!data.cams[id].zone)throw Error('Zona non salvata');
+      dialog.close();toast('Zona salvata');
       await loadAISettings();
     }catch(error){
       status.textContent=error.message;
-      busy=false;save.disabled=cancel.disabled=enabled.disabled=find('.reload').disabled=false;
+      busy=false;save.disabled=cancel.disabled=find('.reload').disabled=false;
     }
   };
   document.body.append(dialog);dialog.showModal();refresh();

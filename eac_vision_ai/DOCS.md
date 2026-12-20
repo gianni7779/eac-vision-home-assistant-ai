@@ -16,6 +16,8 @@ Questa edizione è separata da quella senza AI per Raspberry Pi. Le due app hann
 
 ## Zona di rilevamento AI
 
-In Impostazioni, nella scheda della telecamera sotto Rilevamento AI, premi **Disegna zona** e trascina sull’immagine da un angolo a quello opposto. Includi il pavimento davanti alla porta. Il punto usato è il centro del bordo inferiore del riquadro del soggetto. Seleziona **Solo nella zona** e premi **Salva zona**. Lo stesso interruttore nella scheda permette di spegnere e riattivare il filtro senza ridisegnarlo.
+In Impostazioni, nella scheda della telecamera sotto Rilevamento AI, premi **Disegna zona** e trascina sull’immagine da un angolo a quello opposto. Includi il pavimento davanti alla porta. Il punto usato è il centro del bordo inferiore del riquadro del soggetto. Premi **Salva zona**. Verifica la zona se muovi una PTZ.
 
-La zona è fissa rispetto all’immagine. Ricontrollala dopo aver mosso una PTZ. Per funzionare richiede l’AI e il rilevamento della categoria attivi. Il filtro riguarda i nuovi eventi e gli avvisi di EAC Vision AI su tutti i visori. Il video resta intero e le notifiche autonome del produttore restano indipendenti.
+L'interruttore generale **Solo zone AI** vale per tutti i dispositivi. Quando è attivo limita gli eventi e gli avvisi di EAC Vision AI alle aree salvate. Le telecamere senza zona continuano a rilevare sull’intera immagine. Quando è spento rimangono i disegni e si rileva ovunque. Le registrazioni continuano a inquadrare tutta la scena.
+
+Per le automazioni usa l’aiutante **EAC Vision Solo zone AI** (input_boolean.eac_vision_solo_zone_ai) con le azioni input_boolean.turn_on e input_boolean.turn_off. Il componente lo crea al primo avvio. Il pannello segnala se il collegamento è disponibile.
