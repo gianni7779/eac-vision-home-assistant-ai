@@ -840,6 +840,18 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
                                                     "start": int(time.time() * 1000)})
                 self.assertEqual(len(sent), 2)
                 self.assertIn("Ingresso", sent[1]["message"])
+                target = "notify.mobile_app_iphone"
+                zone = {"label": "persona", "cam": self.cid, "camName": "Sottotenda", "zones_only": True, "start": 1000}
+                await self.vision.ai.set_notify({"target": target, "enabled": False, "labels": ["animale"], "zone_alerts": True})
+                await self.vision.ai._notify_event(dict(zone, label="animale"))
+                await self.vision.ai._notify_event(dict(zone, zones_only=False))
+                self.assertEqual(len(sent), 2)
+                await self.vision.ai._notify_event(zone)
+                self.assertEqual(len(sent), 3)
+                self.assertIn("Sottotenda", sent[-1]["message"])
+                await self.vision.ai.set_notify({"target": target, "enabled": False, "labels": ["persona"], "zone_alerts": False})
+                await self.vision.ai._notify_event(zone)
+                self.assertEqual(len(sent), 3)
                 self.assertEqual(sent[1]["data"]["url"], "eacvision://live?cam=" + self.cid)
         finally:
             await self.vision.session.close()

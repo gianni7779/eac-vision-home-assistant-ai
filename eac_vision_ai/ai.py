@@ -1087,7 +1087,7 @@ class VisionAI:
 
     def publish(self, cid: str, label: str, det: dict, frame: np.ndarray, at: int) -> dict:
         event_id = datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:8]
-        event = {"id": event_id, "cam": cid, "camName": self.vision.config["cameras"][cid]["name"],
+        event = {"id": event_id, "zones_only": bool(self.config["zones_only"]), "cam": cid, "camName": self.vision.config["cameras"][cid]["name"],
                  "label": label, "score": round(det["score"], 2), "start": at, "end": 0,
                  "box": [round(v, 4) for v in det["box"]]}
         x, y, w, h = det["box"]
@@ -1138,7 +1138,12 @@ class VisionAI:
             raise ValueError("Scegli almeno un tipo di evento")
         if not isinstance(body.get("enabled"), bool):
             raise ValueError("Stato notifiche non valido")
-        self.config["notify"][target] = {"enabled": body["enabled"], "labels": list(dict.fromkeys(labels))}
+        previous = self.config["notify"].get(target, {})
+        override = body.get("zone_alerts", previous.get("zone_alerts", False))
+        if not isinstance(override, bool):
+            raise ValueError("Preferenza Solo zone non valida")
+        self.config["notify"][target] = {"enabled": body["enabled"], "labels": list(dict.fromkeys(labels)),
+                                         "zone_alerts": override}
         self.save()
         return self.config["notify"][target]
 
@@ -1160,11 +1165,19 @@ class VisionAI:
     async def _notify_event(self, event: dict) -> None:
         names = {"persona": "Persona", "veicolo": "Veicolo", "animale": "Animale"}
         for target, choice in list(self.config["notify"].items()):
-            if choice.get("enabled") and event["label"] in choice.get("labels", []):
+            armed = event.get("zones_only", False)
+            normal = choice.get("enabled") and event["label"] in choice.get("labels", [])
+            if armed and event["label"] != "persona":
+                continue
+            if normal or (armed and choice.get("zone_alerts")):
                 marker = (target, event.get("cam", ""), event["label"])
-                if time.monotonic() - self.last_notify.get(marker, -1e9) < 60:
+                if not armed and time.monotonic() - self.last_notify.get(marker, -1e9) < 60:
                     continue
                 try:
+                    if armed:
+                        await self.send_notify(target, "EAC Vision · Possibile intrusione",
+                                               f"Attenzione, possibile intrusione in {event['camName']}. Controllare urgentemente.", event["cam"])
+                        continue
                     await self.send_notify(target, "EAC Vision · " + names[event["label"]],
                                            event["camName"] + " · rilevato alle " + datetime.fromtimestamp(event["start"] / 1000).strftime("%H:%M"), event["cam"])
                     self.last_notify[marker] = time.monotonic()
