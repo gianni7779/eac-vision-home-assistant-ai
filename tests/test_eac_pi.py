@@ -610,6 +610,21 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
         remote = await (await self.lan.get("/eacnvr/state?key=" + self.vision.client_key)).json()
         self.assertIn(self.cid, remote["cams"])
 
+    async def test_zone_geometry_only_from_server(self):
+        self.vision.ai = ai.VisionAI(self.vision)
+        url = "/eacnvr/ai/config?key=" + self.vision.client_key
+        body = {"cam": self.cid, "zone": [.1, .2, .8, .9]}
+        self.assertEqual((await self.lan.post(url, json=body)).status, 403)
+        toggle = {"cam": self.cid, "zone_enabled": True}
+        self.assertEqual((await self.lan.post(url, json=toggle)).status, 400)
+        self.assertEqual((await self.ingress.post("/api/ai/config", json=body)).status, 200)
+        result = await self.lan.post(url, json=toggle)
+        self.assertTrue((await result.json())["cams"][self.cid]["zone_enabled"])
+        self.assertEqual((await self.lan.post(url, json=dict(body, zone=None))).status, 403)
+        toggle["zone_enabled"] = False
+        result = await self.lan.post(url, json=toggle)
+        self.assertFalse((await result.json())["cams"][self.cid]["zone_enabled"])
+
     async def test_ai_zone_config(self):
         self.vision.ai = ai.VisionAI(self.vision)
         async def change(**kw):

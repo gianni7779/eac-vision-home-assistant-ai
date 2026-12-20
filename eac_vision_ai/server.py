@@ -767,7 +767,12 @@ async def nvr_state(request: web.Request) -> web.Response:
 
 async def ai_set(request: web.Request) -> web.Response:
     try:
-        return web.json_response(ai_of(request).set(await request.json()))
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise ValueError("Impostazioni AI non valide")
+        if request.path.startswith("/eacnvr/") and "zone" in body:
+            raise web.HTTPForbidden(text="Disegna o modifica la zona dal pannello del server")
+        return web.json_response(ai_of(request).set(body))
     except (TypeError, ValueError) as exc:
         raise web.HTTPBadRequest(text=str(exc)) from exc
 
