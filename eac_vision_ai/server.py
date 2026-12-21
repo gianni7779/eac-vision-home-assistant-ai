@@ -539,7 +539,7 @@ async def nvr_cameras(request: web.Request) -> web.Response:
              # when the camera's main stream is HEVC and the TV has run out of HEVC decoder slots.
              "mjpeg": cid in v.sources,
              "convert": False, "recorded": cam.get("mode") != "off" and bool(v.storage_root(require_space=False)),
-             "recording": cid in v.recorders and v.recorders[cid].returncode is None,
+             "recording": v.writing_video(cid),
              "online": v.camera_online(cid, cam),
              "recordedAudio": v.recorded_audio(cid), **v.controls.camera_flags(cid)}
             for cid, cam in v.configured()]
@@ -619,7 +619,7 @@ async def nvr_mjpeg(request: web.Request) -> web.StreamResponse:
         return response
     except asyncio.CancelledError:
         raise
-    except (ConnectionResetError, BrokenPipeError):
+    except ConnectionError:
         # The TV closing a tile is a normal end of a long-lived stream.
         return web.StreamResponse()
     finally:

@@ -900,6 +900,41 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.vision.sources[other].endswith("subtype=profile_sub"))
         self.assertNotEqual(self.vision.sources[other], self.vision.sources[self.cid])
 
+    async def test_audio_only_does_not_count_as_video(self):
+        v, c = self.vision, self.cid
+        reader = asyncio.StreamReader()
+        proc = SimpleNamespace(stdout=reader, returncode=None)
+        v.recorders[c] = proc
+        v.record_progress[c] = time.monotonic() - 50
+        reader.feed_data(b"frame=0\nout_time_ms=12000\nframe=0\nout_time_ms=22000\n")
+        reader.feed_eof()
+        await v.watch_progress(c, proc)
+        self.assertNotIn(c, v.frames_at)
+        self.assertFalse(v.writing_video(c))
+        self.assertGreater(time.monotonic() - v.record_progress[c], 45)
+        v.recorders.clear()
+
+    async def test_recording_requires_recent_closed_video(self):
+        v, c = self.vision, self.cid
+        reader = asyncio.StreamReader()
+        proc = SimpleNamespace(stdout=reader, returncode=None)
+        v.recorders[c] = proc
+        v.recorder_started[c] = time.monotonic() - 100
+        reader.feed_data(b"frame=30\n2026-12-20_23-59-30.mp4\n2026-12-21_00-00-00.mp4\n")
+        reader.feed_eof()
+        self.assertTrue(v.clip_stalled(c))
+        with patch.object(core, "recorded_samples", side_effect=[True,False]):
+            await v.watch_progress(c, proc, Path(self.temp.name))
+        self.assertEqual(v.last_clip[c][1], "2026-12-20_23-59-30.mp4")
+        self.assertTrue(v.writing_video(c))
+        v.last_clip[c] = (time.monotonic()-86, v.last_clip[c][1])
+        self.assertFalse(v.writing_video(c))
+        v.recorder_failure(c)
+        v.recorder_failure(c)
+        self.assertGreater(v.record_fallback_until[c], time.monotonic())
+        self.assertNotIn("other", v.record_fallback_until)
+        v.recorders.clear()
+
     async def test_stalled_h24_recorder_is_restarted(self):
         self.vision.config["cameras"][self.cid]["mode"] = "continuous"
         self.vision.set_storage(str(core.MEDIA / "nas"), 7, 0)
@@ -961,7 +996,7 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
         self.vision.frames_at.pop(self.cid)
         self.assertFalse(self.vision.camera_online(self.cid, cam))
         # ricollegata: online appena tornano i fotogrammi
-        Progress.lines = [b"out_time_ms=3000\n"]
+        Progress.lines = [b"frame=6\n", b"out_time_ms=3000\n"]
         await self.vision.watch_progress(self.cid, SimpleNamespace(stdout=Progress()))
         await asyncio.sleep(0)
         self.assertTrue(self.vision.camera_online(self.cid, cam))

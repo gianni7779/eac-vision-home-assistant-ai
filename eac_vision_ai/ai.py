@@ -646,11 +646,12 @@ class VisionAI:
                 self.low_streams.clear()
                 self.low_retry_at.clear()
             online = self.online()
-            for cid in list(self.low_streams):
-                # per una telecamera staccata il profilo leggero è giusto: torna da solo quando si ricollega
-                if cid in self.vision.record_errors and online.get(cid) is not False:
-                    self.low_streams.pop(cid, None)
-                    self.low_retry_at[cid] = time.monotonic() + 3600
+            # A stalled main recording must not interrupt a working AI decoder.
+            # The decoder already retires its own low stream on a real input error.
+            for cid in self.watchers:
+                last = self.runtime.get(cid, {}).get("last_frame", 0)
+                if last and 0 <= time.time() * 1000 - last < 15000:
+                    online[cid] = True
             for cid, state in online.items():
                 if state is not True:
                     self.was_offline.add(cid)

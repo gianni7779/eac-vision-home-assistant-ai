@@ -573,7 +573,7 @@ class Controls:
                 if r.status >= 400:
                     raise web.HTTPBadGateway(text="La telecamera non ha accettato l'audio")
             # go2rtc legge il file mentre lo invia: lo cancelliamo dopo la riproduzione
-            asyncio.get_running_loop().call_later(90, lambda: Path(path).unlink(missing_ok=True))
+            asyncio.get_running_loop().call_later(90, lambda temp=Path(path): temp.unlink(missing_ok=True))
             path = ""
         finally:
             if path:

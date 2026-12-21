@@ -18,7 +18,7 @@ from urllib.parse import quote, urlencode, urlsplit
 import aiohttp
 from noise import NoiseIndex
 from mp4_compat import (AUDIO_TIMING, VIDEO_TIMING, Mp4Compatibility, Mp4Conversion, arrival_clock_file,
-                        recorded_audio_samples)
+                        recorded_audio_samples, recorded_samples)
 
 DATA = Path(os.environ.get("EAC_DATA", "/data"))
 MEDIA = Path(os.environ.get("EAC_MEDIA", "/media"))
@@ -31,7 +31,7 @@ GO_API = "http://127.0.0.1:11984"
 GO_RTSP = "rtsp://127.0.0.1:18554"
 MAX_CAMERAS = 16
 APP_NAME = "EAC Vision AI Home Assistant"
-APP_VERSION = "0.2.44"
+APP_VERSION = "0.2.47"
 # Con l'orologio di arrivo un fotogramma viene registrato uno o due secondi dopo essere stato ripreso
 # (il nome del file è il secondo in cui si apre il segmento).
 ARRIVAL_LATENCY = 1
@@ -177,7 +177,10 @@ class Vision:
         self.audio_fallback_retry_at: dict[str, float] = {}
         self.progress_tasks: dict[str, asyncio.Task] = {}
         self.record_progress: dict[str, float] = {}
-        self.record_time: dict[str, int] = {}
+        self.last_clip: dict[str, tuple[float, str]] = {}
+        self.record_fallback_until: dict[str, float] = {}
+        self.record_failures: dict[str, int] = {}
+        self.record_fallback: set[str] = set()
         self.record_errors: dict[str, str] = {}
         self.retry_at: dict[str, float] = {}
         # "Online" di una telecamera = il registratore riceve davvero i suoi fotogrammi. Il processo di
@@ -521,12 +524,16 @@ class Vision:
         if folder.is_symlink():
             raise OSError("Cartella telecamera non valida")
         folder.mkdir(exist_ok=True)
+        low = getattr(getattr(self, "ai", None), "low_streams", {}).get(cid)
+        use_low = bool(low and time.monotonic() < self.record_fallback_until.get(cid, 0))
+        if use_low:
+            audio_source = ""
         # Video copied without re-encoding; optional camera audio is encoded as MP4-compatible AAC.
         # faststart: l'indice MP4 all'inizio del file, così le app (Android incluso) riproducono
         # il segmento senza dover prima leggere l'indice alla fine.
         args = [FFMPEG, "-hide_banner", "-loglevel", "error", "-progress", "pipe:1", "-stats_period", "5",
                 "-rtsp_transport", "tcp", "-use_wallclock_as_timestamps", "1",
-                "-i", GO_RTSP + "/" + cid]
+                "-i", GO_RTSP + "/" + (low if use_low else cid)]
         if audio_source:
             # Keep the full-resolution main video, taking just the microphone
             # from an ONVIF secondary profile when the main profile lacks it.
@@ -537,6 +544,7 @@ class Vision:
                  "-bsf:v", VIDEO_TIMING, "-bsf:a", AUDIO_TIMING,
                  "-c:v", "copy", "-c:a", "aac", "-b:a", "48k", "-ac", "1",
                 "-f", "segment", "-segment_time", "30",
+                "-segment_list", "pipe:1", "-segment_list_type", "flat",
                 "-segment_format_options", "movflags=+faststart:use_editlist=0",
                 "-segment_atclocktime", "1", "-reset_timestamps", "1", "-strftime", "1",
                 str(folder / "%Y-%m-%d_%H-%M-%S.mp4")]
@@ -549,31 +557,70 @@ class Vision:
             self._audio_cache.pop(cid, None)
             self.recorder_started[cid] = time.monotonic()
             self.record_progress[cid] = time.monotonic()
-            self.record_time[cid] = -1
-            self.progress_tasks[cid] = asyncio.create_task(self.watch_progress(cid, self.recorders[cid]))
+            self.last_clip.pop(cid, None)
+            if use_low:
+                self.record_fallback.add(cid)
+            else:
+                self.record_fallback.discard(cid)
+            self.progress_tasks[cid] = asyncio.create_task(self.watch_progress(cid, self.recorders[cid], folder))
         except (OSError, ValueError) as exc:
             self.record_errors[cid] = type(exc).__name__
             self.retry_at[cid] = time.monotonic() + 30
 
-    async def watch_progress(self, cid: str, proc: asyncio.subprocess.Process) -> None:
+    async def watch_progress(self, cid: str, proc: asyncio.subprocess.Process, folder: Path | None = None) -> None:
+        # The audio clock keeps ticking even when the camera stops sending video.
+        # FFmpeg emits frame= for the mapped video and a flat-list line per closed MP4.
         if not proc.stdout:
             return
+        frames = 0
         try:
             while line := await proc.stdout.readline():
-                if not line.startswith(b"out_time_ms="):
+                if line.startswith(b"frame="):
+                    try:
+                        count = int(line.split(b"=", 1)[1])
+                    except ValueError:
+                        continue
+                    if count > frames:
+                        frames = count
+                        self.record_progress[cid] = self.frames_at[cid] = time.monotonic()
+                        self.failed_cameras.discard(cid)
                     continue
-                try:
-                    position = int(line.split(b"=", 1)[1])
-                except ValueError:
+                name = line.strip().decode("utf-8", "replace")
+                if folder is None or not FILE_RE.fullmatch(name):
                     continue
-                if position > self.record_time.get(cid, -1):
-                    self.record_time[cid] = position
-                    self.record_progress[cid] = time.monotonic()
-                    self.frames_at[cid] = time.monotonic()
-                    self.failed_cameras.discard(cid)
-                    self.record_errors.pop(cid, None)
+                path = folder / name
+                if path.is_symlink() or not await asyncio.to_thread(recorded_samples, path, b"vide"):
+                    self.record_errors[cid] = "Segmento senza video leggibile"
+                    continue
+                if self.last_clip.get(cid, (0, ""))[1] == name:
+                    continue
+                self.last_clip[cid] = (time.monotonic(), name)
+                self.record_errors.pop(cid, None)
+                if cid not in self.record_fallback:
+                    self.record_failures.pop(cid, None)
         except (OSError, asyncio.CancelledError):
             return
+
+    def clip_stalled(self, cid: str) -> bool:
+        now = time.monotonic()
+        last = self.last_clip.get(cid)
+        return now - (last[0] if last else self.recorder_started.get(cid, now)) > 85
+
+    def writing_video(self, cid: str) -> bool:
+        proc = self.recorders.get(cid)
+        return bool(proc and proc.returncode is None and cid in self.last_clip
+                    and not self.clip_stalled(cid)
+                    and time.monotonic() - self.record_progress.get(cid, 0) <= 25)
+
+    def recorder_failure(self, cid: str) -> None:
+        if cid in self.record_fallback:
+            self.record_fallback_until.pop(cid, None)
+            self.record_failures.pop(cid, None)
+            return
+        self.record_failures[cid] = self.record_failures.get(cid, 0) + 1
+        if self.record_failures[cid] >= 2:
+            self.record_fallback_until[cid] = time.monotonic() + 600
+            self.record_failures.pop(cid, None)
 
     def recording_wanted(self, cid: str, cam: dict) -> bool:
         """True quando il registratore dovrebbe registrare questa telecamera adesso."""
@@ -616,13 +663,12 @@ class Vision:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
         self.record_progress.pop(cid, None)
-        self.record_time.pop(cid, None)
+        self.record_fallback.discard(cid)
         self.recorder_audio_source.pop(cid, None)
         self.recorder_audio_started.pop(cid, None)
 
     async def stop_all_recorders(self) -> None:
-        for cid in list(self.recorders):
-            await self.stop_recorder(cid)
+        await asyncio.gather(*(self.stop_recorder(cid) for cid in list(self.recorders)))
 
     async def record_loop(self) -> None:
         while True:
@@ -646,20 +692,28 @@ class Vision:
                            and (cam.get("mode") == "continuous" or (cam.get("mode") == "motion" and self.motion_active(cid, cam)))}
                 for cid, proc in list(self.recorders.items()):
                     if proc.returncode is not None:
+                        if cid in allowed:
+                            self.recorder_failure(cid)
                         await self.stop_recorder(cid)
                         self.record_errors[cid] = "Stream interrotto: nuovo tentativo"
-                        self.retry_at[cid] = time.monotonic() + 20
+                        self.retry_at[cid] = time.monotonic() + 5
                         if self.frames_at.get(cid, 0) < self.recorder_started.get(cid, 0):
                             self.failed_cameras.add(cid)
-                    elif cid in allowed and time.monotonic() - self.record_progress.get(cid, 0) > 45:
+                    elif cid in allowed and (time.monotonic() - self.record_progress.get(cid, 0) > 30
+                                             or self.clip_stalled(cid)):
+                        reason = "nessun nuovo MP4" if self.clip_stalled(cid) else "fotogrammi fermi"
+                        self.recorder_failure(cid)
                         await self.stop_recorder(cid)
                         self.record_errors[cid] = "Stream bloccato: nuovo tentativo"
-                        self.retry_at[cid] = time.monotonic() + 15
+                        self.retry_at[cid] = time.monotonic() + 1
                         if self.frames_at.get(cid, 0) < self.recorder_started.get(cid, 0):
                             self.failed_cameras.add(cid)
-                        print("EAC Vision: riavvio registrazione bloccata " + cid, flush=True)
+                        print(f"EAC Vision: riavvio registrazione bloccata {cid} ({reason})", flush=True)
                     elif cid not in allowed:
                         await self.stop_recorder(cid)
+                    elif cid in self.record_fallback:
+                        if time.monotonic() >= self.record_fallback_until.get(cid, 0):
+                            await self.stop_recorder(cid)
                     elif cid in allowed:
                         low_stream = getattr(getattr(self, "ai", None), "low_streams", {}).get(cid, "")
                         active_audio = self.recorder_audio_source.get(cid, "")
@@ -859,7 +913,10 @@ class Vision:
         return {"id": cid, "entity_id": cam.get("entity_id", ""), "name": cam.get("name", cid),
                 "has_source": cid in self.sources, "mode": cam.get("mode", "off"),
                 "motion_entity": cam.get("motion_entity", ""), "motion": self.states.get(cam.get("motion_entity", ""), {}).get("state") == "on",
-                "recording": cid in self.recorders and self.recorders[cid].returncode is None,
+                "recording": self.writing_video(cid),
+                "last_clip": self.last_clip.get(cid, (0, ""))[1],
+                "record_fallback": cid in self.record_fallback,
+                "record_starting": cid in self.recorders and cid not in self.last_clip,
                 "online": self.camera_online(cid, cam),
                 "record_error": self.record_errors.get(cid, ""),
                 "recorded_audio": self.recorded_audio(cid) if cam.get("mode") != "off" else None,

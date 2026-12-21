@@ -581,6 +581,11 @@ function renderSettings() {
     const button=document.createElement('button');button.textContent='Configura';button.addEventListener('click',()=>openCamera(cam));bottom.append(button);card.append(bottom);list.append(card);
     if(cam.recorded_audio===false){const warning=document.createElement('small');warning.className='state';warning.textContent='Audio assente nel flusso ONVIF: attiva il microfono della telecamera e il profilo ONVIF con audio.';card.append(warning)}
     if(cam.recorded_audio===true){const audio=document.createElement('small');audio.className='state ok';audio.textContent='Audio incluso nelle registrazioni';card.append(audio)}
+    if(cam.record_starting||cam.last_clip){
+      const clip=document.createElement('small');clip.className='state'+(cam.recording?' ok':'');
+      clip.textContent=(cam.record_starting?'Verifica del primo video…':'Ultimo video verificato · '+cam.last_clip.slice(0,10)+' '+cam.last_clip.slice(11,19).replace(/-/g,':'))+(cam.record_fallback?' · Profilo secondario temporaneo':'');
+      card.append(clip);
+    }
     if(cam.record_error){const warning=document.createElement('small');warning.className='state';warning.textContent=cam.record_error;card.append(warning)}
   }
   if(!storageDirty){$('storage-path').value=state.storage.path||'';$('retention-days').value=state.retention_days;$('max-gb').value=state.max_gb}

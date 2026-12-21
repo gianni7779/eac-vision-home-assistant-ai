@@ -53,7 +53,7 @@ def _moov(path: Path) -> bytes | None:
     return None
 
 
-def _audio_tracks(moov: bytes):
+def _audio_tracks(moov: bytes, handler: bytes = b"soun"):
     for kind, a, b in _boxes(moov):
         if kind != b"trak":
             continue
@@ -62,17 +62,21 @@ def _audio_tracks(moov: bytes):
             if media_kind != b"mdia":
                 continue
             media = list(_boxes(moov, ma, mb))
-            if any(k == b"hdlr" and moov[x + 8:x + 12] == b"soun"
+            if any(k == b"hdlr" and moov[x + 8:x + 12] == handler
                    for k, x, y in media if x + 12 <= y):
                 yield children, media
 
 
 def recorded_audio_samples(path: Path) -> bool | None:
-    """True only when an MP4 audio track contains samples, not just an empty header."""
+    return recorded_samples(path, b"soun")
+
+
+def recorded_samples(path: Path, handler: bytes) -> bool | None:
+    """A finished MP4 must contain actual samples for the requested track."""
     moov = _moov(path)
     if moov is None:
         return None
-    for _, media in _audio_tracks(moov):
+    for _, media in _audio_tracks(moov, handler):
         for k, x, y in media:
             if k != b"minf":
                 continue

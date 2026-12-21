@@ -1,3 +1,13 @@
+## 0.2.47
+
+- Verifica per camera sia l'avanzamento dei fotogrammi sia la chiusura di MP4 con campioni video.
+- Ripristina la singola registrazione ferma. Se necessario usa il profilo secondario per dieci minuti.
+- Mostra l'ultimo video verificato e il profilo di emergenza nelle impostazioni.
+
+## 0.2.46
+
+- Avvisi Solo zone nelle app e nel pannello web.
+
 ## 0.2.44
 
 - Zone poligonali modificabili con trascinamento dei vertici, dei lati e dell’intera area. Le vecchie zone rettangolari restano valide.
