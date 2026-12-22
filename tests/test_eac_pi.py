@@ -858,6 +858,90 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
             self.vision.session = None
             await fake.close()
 
+    async def test_seven_cameras_simultaneous_companion_and_ha(self):
+        deliveries, signals = [], []
+        async def services(_):
+            return web.json_response([{"domain":"notify", "services":{"mobile_app_demo":{}}}])
+        async def notify(request):
+            deliveries.append(await request.json())
+            return web.json_response([])
+        async def signal(request):
+            signals.append(await request.json())
+            return web.json_response([])
+        app = web.Application()
+        app.router.add_get("/services", services)
+        app.router.add_post("/services/notify/mobile_app_demo", notify)
+        app.router.add_post("/events/eac_vision_ai", signal)
+        async with TestServer(app) as fake, aiohttp.ClientSession() as session:
+            with patch.object(core, "HA_REST", str(fake.make_url("/")).rstrip("/")):
+                det = self.vision.ai = ai.VisionAI(self.vision)
+                self.vision.session, self.vision.token = session, "test"
+                det.config["zones_only"] = True
+                det.config["notify"] = {"notify.mobile_app_demo": dict(enabled=False, zone_alerts=True)}
+                now = int(time.time()*1000)
+                worker = asyncio.create_task(det.dispatch_alerts())
+                try:
+                    for n in range(7):
+                        cid = f"cam_{n:012x}"
+                        self.vision.config["cameras"][cid] = {"name": str(n)}
+                        ev = det.publish(cid, "persona", {"score": .9, "box": [.1,.1,.3,.6]},
+                                         np.zeros((360,640,3), dtype=np.uint8), now)
+                        det.queue_alert(ev)
+                    async with asyncio.timeout(8):
+                        while len(deliveries) < 7 or len(signals) < 7:
+                            await asyncio.sleep(.02)
+                    self.assertEqual(len(det.events()), 7)
+                    self.assertEqual(len(signals), 7)
+                    self.assertEqual(len(deliveries), 7)
+                    self.assertEqual(len({d["data"]["url"] for d in deliveries}), 7)
+                    self.assertEqual({d["data"]["tag"] for d in deliveries},
+                                     {"eac-"+s["event_id"] for s in signals})
+                finally:
+                    worker.cancel()
+                    await asyncio.gather(worker, return_exceptions=True)
+                    self.vision.session = None
+
+
+    async def test_alert_cursor_replay_and_retry(self):
+        from unittest.mock import AsyncMock
+        from contextlib import closing
+        det = self.vision.ai = ai.VisionAI(self.vision)
+        target = "notify.mobile_app_fake"
+        det.config["notify"] = {target: dict(enabled=False, labels=["animale"], zone_alerts=True)}
+        now = int(time.time()*1000)
+        events = [dict(id=str(n), cam=str(n), label="persona", camName=str(n),
+                       start=now, zones_only=True) for n in range(7)]
+        for event in events + events:
+            det.queue_alert(event)
+        det.queue_alert(dict(events[0], id="8", label="animale"))
+        key = self.vision.client_key
+        async def page(cursor):
+            return await (await self.lan.get(f"/eacnvr/events?key={key}&after_seq={cursor}&limit=5")).json()
+        first = await page(0)
+        self.assertEqual(len(first), 5)
+        second = await page(first[-1]["seq"])
+        self.assertEqual([e["id"] for e in first + second], list("01234568"))
+        self.assertFalse(await page(second[-1]["seq"]))
+        def pending(d):
+            with closing(d.alert_db()) as db:
+                return db.execute("""SELECT seq,target,tries,created,body FROM deliveries
+                    JOIN alerts USING(seq) WHERE due IS NOT NULL""").fetchall()
+        self.assertEqual(len(pending(det)), 7)
+        self.assertEqual(sum(r["companion"] for r in det.alert_page(0, 100, target)), 7)
+        self.assertFalse(any(r["companion"] for r in det.alert_page(0, 100, "another")))
+        det.send_notify = AsyncMock(side_effect=TimeoutError)
+        await det.dispatch_one(*pending(det)[0])
+        self.assertEqual(len(pending(det)), 7)
+        det = ai.VisionAI(self.vision)
+        det.config["notify"] = {target: dict(enabled=False, labels=["persona"], zone_alerts=True)}
+        det.send_notify = AsyncMock()
+        await asyncio.gather(*(det.dispatch_one(*r) for r in pending(det)))
+        self.assertEqual(det.send_notify.await_count, 7)
+        self.assertFalse(pending(det))
+        await det._notify_event(events[0])
+        self.assertEqual(det.send_notify.await_count, 7)
+
+
     async def test_ai_timeline_reads_events_for_selected_day(self):
         self.vision.ai = ai.VisionAI(self.vision)
         now = int(time.time() * 1000)

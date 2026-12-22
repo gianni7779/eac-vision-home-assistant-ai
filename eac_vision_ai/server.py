@@ -781,6 +781,11 @@ async def ai_events(request: web.Request) -> web.Response:
     try:
         before = int(request.query.get("before", "0"))
         limit = int(request.query.get("limit", "60"))
+        if "after_seq" in request.query:
+            cursor = int(request.query["after_seq"])
+            if not 0 <= cursor < 2**63:
+                raise ValueError("Cursore non valido")
+            return web.json_response(ai_of(request).alert_page(cursor, limit, request.query.get("companion", "")), headers={"Cache-Control": "no-store"})
     except ValueError:
         raise web.HTTPBadRequest(text="Filtro eventi non valido")
     cam, label = request.query.get("cam", ""), request.query.get("label", "")

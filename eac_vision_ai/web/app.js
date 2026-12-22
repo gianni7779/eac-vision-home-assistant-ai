@@ -1207,39 +1207,67 @@ setInterval(loadNoise,30000);
 
 /* Avviso a schermo dei rilevamenti: card in basso a destra con la foto; il tocco apre il live della camera. */
 const detectionToastEnabled=()=>localStorage.getItem('eac-detection-toast')!=='0';
-let detectionToastReady=false;
-let detectionToastLast='';
-let detectionToastEl=null;
-let detectionToastTimer=null;
-function hideDetectionToast(){if(detectionToastEl){detectionToastEl.remove();detectionToastEl=null;clearTimeout(detectionToastTimer)}}
-function showDetectionToast(ev){
-  hideDetectionToast();
+const alertKey='eac-alerts-v48-'+location.pathname.replace(/\/api\/hassio_ingress\/[^/]+/,'/ingress');
+let alertState={after:0,pending:[]}, polling=false, detectionToastTimer;
+function readAlerts(){
+  try{const state=JSON.parse(localStorage.getItem(alertKey));if(state&&Array.isArray(state.pending))alertState=state}catch{}
+}
+function saveAlerts(){try{localStorage.setItem(alertKey,JSON.stringify(alertState))}catch{}}
+function eligibleAlert(e){
+  const normal=detectionToastEnabled();
+  return e.zones_only ? e.label==='persona' && (normal||localStorage.getItem('eac-zone-alerts')==='1') : normal;
+}
+function renderAlerts(){
+  if(document.hidden)return;
+  readAlerts();
+  if(document.getElementById('detection-toast-card'))return;
+  const batch=alertState.pending.splice(0,7).filter(eligibleAlert);
+  saveAlerts();
+  if(!batch.length)return;
   const card=document.createElement('div');card.id='detection-toast-card';
-  const body=document.createElement('div');body.className='detection-toast-body';
-  const strong=document.createElement('strong');strong.textContent=ev.zones_only?'Possibile intrusione':({persona:'Persona',veicolo:'Veicolo',animale:'Animale'})[ev.label]||'Movimento';
-  const small=document.createElement('small');small.textContent=ev.camName+' · '+new Date(ev.start).toLocaleTimeString('it-IT')+' · tocca per il live';
-  body.append(strong,small);card.append(body);
-  card.addEventListener('click',()=>{hideDetectionToast();setPage('live');openCameraDetail(ev.cam)});
-  document.body.append(card);detectionToastEl=card;
-  detectionToastTimer=setTimeout(hideDetectionToast,10000);
+  Object.assign(card.style,{display:'flex',flexDirection:'column',alignItems:'stretch',maxHeight:'65vh',overflowY:'auto'});
+  function close(){clearTimeout(detectionToastTimer);card.remove();renderAlerts()}
+  for(const ev of batch){
+    const row=document.createElement('button');row.className='detection-toast-body';
+    Object.assign(row.style,{textAlign:'left',flexShrink:'0',width:'100%'});
+    const strong=document.createElement('strong');
+    strong.textContent=ev.zones_only?'Possibile intrusione':({persona:'Persona',veicolo:'Veicolo',animale:'Animale'})[ev.label]||'Movimento';
+    const small=document.createElement('small');small.textContent=ev.camName+' · '+new Date(ev.start).toLocaleTimeString('it-IT')+' · live';
+    row.append(strong,small);card.append(row);
+    row.onclick=()=>{setPage('live');openCameraDetail(ev.cam);close()};
+  }
+  document.body.append(card);
+  detectionToastTimer=setTimeout(close,batch.length>1?18000:10000);
+}
+async function scanAlerts(){
+  readAlerts();
+  for(let page=0;page<10;page++){
+    const events=await request('api/ai/events?limit=100&after_seq='+alertState.after);
+    readAlerts();
+    for(const ev of events){
+      if(!(ev.seq>alertState.after))continue;
+      if(eligibleAlert(ev))alertState.pending.push(ev);
+      alertState.after=ev.seq;
+    }
+    saveAlerts();renderAlerts();
+    if(events.length<100)break;
+  }
 }
 async function pollDetections(){
-  const normal=detectionToastEnabled(), override=localStorage.getItem('eac-zone-alerts')==='1';
-  if(!normal&&!override)return;
+  if(polling||document.hidden)return;
+  polling=true;
   try{
-    const events=await request('api/ai/events?limit=5');
-    if(!detectionToastReady){detectionToastReady=true;detectionToastLast=events[0]?.id||'';return} // primo giro: solo segna
-    const newest=events.find(e=>e.zones_only ? e.label==='persona' && (normal||override) : normal);
-    if(!newest||newest.id===detectionToastLast||newest.start<Date.now()-60000)return;
-    detectionToastLast=newest.id;
-    showDetectionToast(newest);
-  }catch(error){/* il rilevamento può essere spento: si riprova */}
+    if(navigator.locks)await navigator.locks.request(alertKey,{ifAvailable:true},lock=>lock?scanAlerts():null);
+    else await scanAlerts();
+  }catch{}finally{polling=false}
 }
-setInterval(pollDetections,10000);pollDetections();
+document.addEventListener('visibilitychange',pollDetections);
+setInterval(pollDetections,4000);pollDetections();
+
 $('zone-alerts').checked=localStorage.getItem('eac-zone-alerts')==='1';
-$('zone-alerts').onchange=e=>localStorage.setItem('eac-zone-alerts',e.target.checked?'1':'0');
+$('zone-alerts').onchange=e=>{localStorage.setItem('eac-zone-alerts',e.target.checked?'1':'0');renderAlerts()};
 $('detection-toast').checked=detectionToastEnabled();
-$('detection-toast').addEventListener('change',event=>{localStorage.setItem('eac-detection-toast',event.target.checked?'1':'0');if(!event.target.checked)hideDetectionToast()});
+$('detection-toast').addEventListener('change',event=>{localStorage.setItem('eac-detection-toast',event.target.checked?'1':'0');renderAlerts()});
 // finestra o scheda abbandonata con un tasto PTZ premuto: si ferma subito
 window.addEventListener('blur',()=>{if(!ptzActive)return;const d=ptzActive;ptzActive='';for(const b of document.querySelectorAll('#detail-ptz button.pressed'))b.classList.remove('pressed');ptzMove(d,'stop')});
 

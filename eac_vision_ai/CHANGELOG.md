@@ -1,3 +1,7 @@
+## 0.2.48
+
+Avvisi simultanei con cursore persistente, coda web e invii Companion per evento e dispositivo con recupero automatico.
+
 ## 0.2.47
 
 - Verifica per camera sia l'avanzamento dei fotogrammi sia la chiusura di MP4 con campioni video.

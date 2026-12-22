@@ -11,6 +11,8 @@ import json
 import os
 import re
 import shutil
+import sqlite3
+from contextlib import closing
 import time
 import uuid
 from datetime import datetime, timedelta
@@ -448,6 +450,10 @@ class VisionAI:
         self.runtime: dict[str, dict] = {}
         self.recent: list[dict] = []
         self.event_root = core.DATA / "ai_events"
+        self.alert_file = core.DATA / "alerts.sqlite3"
+        self.alert_wake = asyncio.Event()
+        self.alert_ready = False
+        self.alert_gc = 0.0
         self.inferences = 0
         self.avg_ms = 0.0
         self.last_notify: dict[tuple[str, str, str], float] = {}
@@ -479,6 +485,7 @@ class VisionAI:
         if self.vision.token:
             self.tasks.append(asyncio.create_task(self.sync_zone_helper()))
             self.tasks.append(asyncio.create_task(self.guard(self.sync_sensors)))
+            self.tasks.append(asyncio.create_task(self.guard(self.dispatch_alerts)))
         for fn in (self.reconcile, self.cleanup, self.optimize_sources, self.diagnostics):
             self.tasks.append(asyncio.create_task(self.guard(fn)))
 
@@ -1103,6 +1110,13 @@ class VisionAI:
                 (day_dir / (event_id + ".jpg")).write_bytes(encoded.tobytes())
         except (OSError, cv2.error) as exc:
             print("EAC Vision AI: immagine evento: " + type(exc).__name__, flush=True)
+        try:
+            self.queue_alert(event)
+        except (sqlite3.Error, OSError) as exc:
+            self.last_error = "Coda avvisi: " + type(exc).__name__
+            print(self.last_error, flush=True)
+            if self.vision.session and self.vision.token:
+                asyncio.create_task(self._notify_event(event))
         self.recent.insert(0, event)
         self.recent = self.recent[:500]
         # Persist at detection time as well: a restart during the eight-second
@@ -1116,8 +1130,6 @@ class VisionAI:
         if self.vision.session and self.vision.token:
             self.sensor_sync.set()
             asyncio.create_task(self._send_ha_event(dict(event)))
-            if self.config["notify"]:
-                asyncio.create_task(self._notify_event(event))
         return event
 
     async def notify_targets(self) -> list[str]:
@@ -1148,7 +1160,7 @@ class VisionAI:
         self.save()
         return self.config["notify"][target]
 
-    async def send_notify(self, target: str, title: str, message: str, camera_id: str = "") -> None:
+    async def send_notify(self, target: str, title: str, message: str, camera_id: str = "", *, event_id: str = "") -> None:
         if target not in await self.notify_targets():
             raise ValueError("Dispositivo Home Assistant Companion non disponibile")
         assert self.vision.session
@@ -1157,37 +1169,146 @@ class VisionAI:
         if re.fullmatch(r"cam_[0-9a-f]{12}", camera_id):
             link = "eacvision://live?cam=" + camera_id
             payload["data"] = {"url": link, "clickAction": "deep-link://" + link}
+        if event_id:
+            payload.setdefault("data", {})["tag"] = "eac-" + event_id
         async with self.vision.session.post(core.HA_REST + "/services/notify/" + service,
                 json=payload,
                 headers={"Authorization": "Bearer " + self.vision.token}) as response:
             response.raise_for_status()
             await response.read()
 
-    async def _notify_event(self, event: dict) -> None:
-        names = {"persona": "Persona", "veicolo": "Veicolo", "animale": "Animale"}
-        for target, choice in list(self.config["notify"].items()):
-            armed = event.get("zones_only", False)
-            normal = choice.get("enabled") and event["label"] in choice.get("labels", [])
-            if armed and event["label"] != "persona":
+    def alert_db(self):
+        db = sqlite3.connect(self.alert_file, timeout=1)
+        if not self.alert_ready:
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS alerts(
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT, eid TEXT UNIQUE NOT NULL,
+                    created REAL NOT NULL, body TEXT NOT NULL);
+                CREATE INDEX IF NOT EXISTS alert_time ON alerts(created);
+                CREATE TABLE IF NOT EXISTS deliveries(
+                    seq INTEGER, target TEXT, due REAL, tries INTEGER DEFAULT 0,
+                    PRIMARY KEY(seq,target));
+                CREATE INDEX IF NOT EXISTS retry_time ON deliveries(due);
+            """)
+            self.alert_ready = True
+        return db
+
+    @staticmethod
+    def wants_alert(choice, event):
+        armed = event.get("zones_only", False)
+        if armed and event["label"] != "persona":
+            return False
+        return ((choice.get("enabled") and event["label"] in choice.get("labels", []))
+                or (armed and choice.get("zone_alerts", False)))
+
+    def queue_alert(self, event):
+        # Commit the cursor and all destinations together before any HTTP request.
+        now = time.time()
+        with closing(self.alert_db()) as db, db:
+            if now >= self.alert_gc:
+                db.execute("DELETE FROM deliveries WHERE seq IN (SELECT seq FROM alerts WHERE created<?)", (now-86400,))
+                db.execute("DELETE FROM alerts WHERE created<?", (now-86400,))
+                self.alert_gc = now + 600
+            # Keep JS-safe increasing IDs even after a fresh database is created.
+            row = db.execute("""INSERT OR IGNORE INTO alerts(seq,eid,created,body)
+                VALUES(MAX(?,COALESCE((SELECT MAX(seq) FROM alerts),0)+1),?,?,?)""",
+                (int(now * 1000000), event["id"], now, json.dumps(event)))
+            if not row.rowcount:
+                return
+            event["seq"] = row.lastrowid
+            for target, choice in self.config["notify"].items():
+                if self.wants_alert(choice, event):
+                    db.execute("INSERT INTO deliveries(seq,target,due) VALUES(?,?,?)",
+                               (row.lastrowid, target, now))
+        self.alert_wake.set()
+
+    def alert_page(self, after, limit, target=""):
+        with closing(self.alert_db()) as db:
+            # Bootstrap includes the last minute. Reconnects resume the saved cursor.
+            if after > db.execute("SELECT IFNULL(MAX(seq),0) FROM alerts").fetchone()[0]:
+                after = 0
+            since = time.time() - (86400 if after else 60)
+            rows = db.execute("SELECT seq,body FROM alerts WHERE seq>? AND created>=? ORDER BY seq LIMIT ?",
+                              (after, since, max(1, min(500, limit))))
+            page = [dict(json.loads(body), seq=seq) for seq, body in rows]
+            if target and page:
+                assigned = {r[0] for r in db.execute(
+                    "SELECT seq FROM deliveries WHERE seq BETWEEN ? AND ? AND target=?",
+                    (page[0]["seq"], page[-1]["seq"], target))}
+                for item in page:
+                    item["companion"] = item["seq"] in assigned
+            return page
+
+    async def deliver(self, target, event):
+        if not self.wants_alert(self.config["notify"].get(target, {}), event):
+            return
+        label = event["label"]
+        armed = event.get("zones_only", False)
+        eid = event.get("id", "")
+        marker = (target, eid or event.get("cam", ""), label)
+        # Legacy events without an ID retain their normal cooldown.
+        now = time.monotonic()
+        if len(self.last_notify) > 1024:
+            self.last_notify = {k: v for k, v in self.last_notify.items() if now - v < 60}
+        if (eid or not armed) and now - self.last_notify.get(marker, -1e9) < 60:
+            return
+        self.last_notify[marker] = now
+        try:
+            stamp = datetime.fromtimestamp(event["start"] / 1000).strftime("%H:%M:%S")
+            title = "Possibile intrusione" if armed else label.capitalize()
+            message = (f"Attenzione, possibile intrusione in {event['camName']} alle {stamp}. Controllare urgentemente."
+                       if armed else event["camName"] + " · rilevato alle " + stamp)
+            await asyncio.wait_for(self.send_notify(target, "EAC Vision · " + title, message,
+                                                    event["cam"], event_id=eid), 12)
+        except BaseException:
+            self.last_notify.pop(marker, None)
+            raise
+
+    async def _notify_event(self, event):
+        for target in list(self.config["notify"]):
+            try:
+                await self.deliver(target, event)
+            except Exception as exc:
+                print("EAC Vision AI: notifica non inviata: " + type(exc).__name__, flush=True)
+
+    async def dispatch_one(self, seq, target, tries, created, body):
+        due = None
+        try:
+            if time.time() - created < 900:
+                await self.deliver(target, json.loads(body))
+            else:
+                self.last_error = "Notifica scaduta: " + str(seq)
+                print(self.last_error, flush=True)
+        except Exception as exc:
+            due = time.time() + (2, 5, 15, 30, 60)[min(tries, 4)]
+            self.last_error = "Nuovo tentativo Companion: " + type(exc).__name__
+            print(self.last_error, flush=True)
+        with closing(self.alert_db()) as db, db:
+            db.execute("UPDATE deliveries SET due=?, tries=tries+1 WHERE seq=? AND target=?",
+                       (due, seq, target))
+
+    async def dispatch_alerts(self):
+        # One consumer. No connection or transaction held across network waits.
+        while True:
+            self.alert_wake.clear()
+            with closing(self.alert_db()) as db:
+                rows = db.execute("""SELECT seq,target,tries,created,body FROM deliveries
+                    JOIN alerts USING(seq) WHERE due<=? ORDER BY due,seq LIMIT 8""", (time.time(),)).fetchall()
+            if rows:
+                results = await asyncio.gather(*(self.dispatch_one(*r) for r in rows), return_exceptions=True)
+                for result in results:
+                    if isinstance(result, Exception):
+                        raise result
                 continue
-            if normal or (armed and choice.get("zone_alerts")):
-                marker = (target, event.get("cam", ""), event["label"])
-                if not armed and time.monotonic() - self.last_notify.get(marker, -1e9) < 60:
-                    continue
-                try:
-                    if armed:
-                        await self.send_notify(target, "EAC Vision · Possibile intrusione",
-                                               f"Attenzione, possibile intrusione in {event['camName']}. Controllare urgentemente.", event["cam"])
-                        continue
-                    await self.send_notify(target, "EAC Vision · " + names[event["label"]],
-                                           event["camName"] + " · rilevato alle " + datetime.fromtimestamp(event["start"] / 1000).strftime("%H:%M"), event["cam"])
-                    self.last_notify[marker] = time.monotonic()
-                except Exception as exc:
-                    print("EAC Vision AI: notifica non inviata: " + type(exc).__name__, flush=True)
+            try:
+                await asyncio.wait_for(self.alert_wake.wait(), 2)
+            except asyncio.TimeoutError:
+                pass
+
 
     async def _send_ha_event(self, event: dict):
         zone = self.cam_config(event["cam"]).get("zone")
-        active = self.config["zones_only"]
+        active = event.get("zones_only", self.config["zones_only"])
         inside = in_zone(zone, event) if zone else None
         if active and inside is False:
             return
