@@ -592,6 +592,98 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(seen, ["speaker_" + cid])
         self.assertEqual(c.talk_dest[cid], "speaker_" + cid)
 
+    def test_isolated_volume_sources(self):
+        import ezspeaker as ez
+        serial = "EXAMPLE01"
+        page = {"deviceInfos":[{"deviceSerial":serial, "supportExt":'{"203": 1}'}],
+                "STATUS":{serial:{"optionals":{"CustomVoice_Volume":'{"volume":0,"microphone_volume":30}'}}}}
+        self.assertEqual(ez.voice_level(page,serial),0)
+        self.assertIsNone(ez.voice_level(page,"OTHERID"))
+        page["deviceInfos"][0]["supportExt"]={"203":True}
+        self.assertIsNone(ez.voice_level(page,serial))
+        row = {"audioType":"talk", "volume":45, "bSupport":True}
+        chime = {"audioType":"CH2", "volume":0, "bSupport":True}
+        self.assertEqual(ez.talk_level({"data":[row,chime]}),45)
+        for rows in ([chime],[row,row],[dict(row,bSupport=False)],[dict(row,volume=True)]):
+            self.assertIsNone(ez.talk_level({"data":rows}))
+
+    def test_lan_volume_only_explicit_verified_write(self):
+        import ezspeaker as ez
+        from unittest.mock import MagicMock
+        for url in ["onvif://u:p@127.0.0.1","onvif://u:p@8.8.8.8","onvif://u:p@169.254.1.1",
+                    "rtsp://u:p@192.168.1.1","onvif://192.168.1.1"]:
+            self.assertIsNone(ez.lan_client(url, "EXAMPLE01"))
+        client=MagicMock()
+        record=lambda n: SimpleNamespace(volume=n,raw=bytes([0,68,0,0,n])+bytes(63))
+        client.audioout_volume.return_value=record(0)
+        client.set_audio_output_volume.return_value=record(100)
+        with patch.object(ez,"lan_client",return_value=client):
+            for change in (None,(5,100),(0,101),(0,True)):
+                self.assertEqual(ez.inspect_level("","",change=change),{"level":0,"writable":True})
+            client.set_audio_output_volume.assert_not_called()
+            self.assertTrue(ez.inspect_level("","",change=(0,100))["confirmed"])
+            client.set_audio_output_volume.assert_called_once_with(100)
+            client.audioout_volume.side_effect=ValueError("private")
+            self.assertEqual(ez.inspect_level("",""),{"state":"unknown"})
+
+    async def test_ui_never_reopens_working_speaker(self):
+        c=self.vision.controls
+        cid=self.cid
+        c._talk_cache[cid]=(0,"pcmu")
+        c.extra_probe[cid]=(0,"pcmu")
+        with patch.object(c,"_speaker_codec",return_value="pcma") as probe:
+            await c.passive_talk(cid)
+            probe.assert_not_called()
+            c.reset_speaker(cid)
+            self.assertNotIn(cid,c.extra_probe)
+            self.assertEqual(await c.probe_talk(cid),"pcma")
+            probe.assert_awaited_once()
+
+    async def test_native_test_guard_and_stop_on_failure(self):
+        c=self.vision.controls
+        cid=self.cid
+        c.quick=lambda x: {"siren":"siren.front"}
+        c.v.states={"siren.front":{"state":"off"},"script.eac_vision_sirene":{"state":"off"},
+                    "input_boolean.eac_vision_solo_zone_ai":{"state":"on"}}
+        with self.assertRaises(web.HTTPConflict):
+            await c.isolated_test(cid,"native")
+        c.v.states["input_boolean.eac_vision_solo_zone_ai"]["state"]="off"
+        calls=[]
+        async def send(kind, action, data):
+            calls.append((kind,action,data["entity_id"]))
+            if action=="turn_on":
+                c.siren_change("siren.front","off","on")
+                raise TimeoutError
+        c.call=send
+        self.assertFalse((await c.isolated_test(cid,"native"))[0])
+        self.assertEqual(calls,[("siren","turn_on","siren.front"),("siren","turn_off","siren.front")])
+        self.assertFalse(c.audio_test)
+        self.assertFalse(c.tones)
+
+    async def test_native_test_single_camera_and_disconnect(self):
+        c=self.vision.controls
+        c.quick=lambda x: {"siren":"siren.front"}
+        c.v.states={k:{"state":"off"} for k in ("siren.front","script.eac_vision_sirene",
+                                              "input_boolean.eac_vision_solo_zone_ai")}
+        calls=[]
+        async def send(domain,service,data):
+            calls.append(service)
+            if service=="turn_on":
+                c.siren_change("siren.front","off","on")
+                self.assertFalse(c.tones)
+                self.assertFalse(c.test_allowed(self.cid))
+        c.call=send
+        task=asyncio.create_task(c.isolated_test(self.cid,"native"))
+        await asyncio.sleep(.03)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertEqual(calls,["turn_on","turn_off"])
+        self.assertFalse(c.audio_test)
+        self.assertFalse(c.tones)
+        self.assertEqual((await self.ingress.post("/api/cam/speaker-lan?cam="+self.cid)).status,403)
+        self.assertEqual((await self.lan.post("/eacnvr/speaker-lan?key="+self.vision.client_key)).status,405)
+
     async def test_speaker_refusal_and_timeout_never_replay(self):
         c = self.vision.controls
         cid = self.cid
@@ -626,7 +718,11 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
             c.stop_tones(cid)
             return 34
         c._speaker_packets = sent
-        self.assertTrue(await c.start_tone(cid, 3))
+        self.assertNotIn(cid,c.extra_probe)
+        self.assertNotIn(cid,c._talk_cache)
+        with patch.object(c, "_speaker_codec",return_value="pcmu") as refresh:
+            self.assertTrue(await c.start_tone(cid, 3))
+            refresh.assert_awaited_once_with("speaker_" + cid)
         self.assertIn("34 pacchetti", c.tone_status[cid])
         self.assertEqual(sends,[True,False,True,False])
 
@@ -647,7 +743,7 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.ingress.post(url)).status,403)
         with patch.object(server.controls,"read_output_level",return_value={"level": 1}):
             result = await self.ingress.post(url,headers={"X-EAC-Control":"speaker-check"})
-        self.assertEqual(await result.json(), {"codec":"pcmu","separate":True,"alarm":filtered,"output":{"level":1}})
+        self.assertEqual(await result.json(), {"codec":"pcmu","separate":True,"alarm":filtered,"cloud":{},"output":{"level":1}})
         self.assertFalse(c.tones)
         self.assertFalse(c._talk)
 

@@ -1,3 +1,7 @@
+## 0.2.60
+
+Da Configura puoi controllare separatamente il volume locale EZVIZ e quello ONVIF. Le prove tramite Parla, sirena nativa e, dove supportata, voce EZVIZ LAN sono azioni distinte. Ogni prova riguarda una sola telecamera e termina dopo tre secondi. Il cloud può ritardare lo stop. Le app non riaprono il canale di ritorno a ogni scadenza quando il formato è già noto. Dopo un errore il comando successivo ripete la verifica senza riprodurre due volte lo stesso messaggio.
+
 ## 0.2.59
 
 Verifica canale e volume legge la scala dell’altoparlante. Se la telecamera permette di regolarlo, puoi impostare il volume da Configura. Il livello viene riletto dopo la modifica. Nessuna modifica automatica del volume.

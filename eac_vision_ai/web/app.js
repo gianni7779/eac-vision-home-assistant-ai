@@ -662,7 +662,40 @@ function renderSettings() {
   $('settings-live-budget').value=String(budget);
   $('show-camera-names').checked=state.show_names!==false;
 }
-let speakerTarget=null;
+let speakerTarget=null, lanTarget=null;
+function resetLan(){
+  lanTarget=null;
+  $('lan-edit').hidden=$('speaker-aac').hidden=$('lan-volume').disabled=true;
+}
+async function checkLan(write){
+  const cam=selectedCam, input=$('lan-volume'), prev=lanTarget;
+  if(!cam||$('speaker-lan').disabled||$('speaker-test').disabled)return;
+  if(write&&(!prev||prev.cam!==cam||!input.value||!input.reportValidity()||Number(input.value)===prev.level))return;
+  const args=write?'previous='+prev.level+'&level='+Number(input.value):'';
+  resetLan();resetSpeakerChoice();
+  $('speaker-lan').disabled=true;
+  $('lan-status').textContent=write?'Modifica e rilettura in corso…':'Controllo locale senza riprodurre suoni…';
+  try{
+    const d=await request(camApi('speaker-lan',cam.id,args),{method:'POST',headers:{'X-EAC-Control':'speaker-lan'}});
+    if(cam!==selectedCam)return;
+    if(d.level==null){
+      $('lan-status').textContent=d.state==='closed'?'La telecamera rifiuta il collegamento EZVIZ LAN.':
+        d.state==='timeout'?'EZVIZ LAN non ha risposto in tempo.':'La telecamera non ha comunicato il livello EZVIZ LAN.';
+      return;
+    }
+    $('lan-status').textContent='Altoparlante EZVIZ LAN '+d.level+' su 100'+(d.confirmed?' · modifica confermata':'');
+    $('speaker-aac').hidden=false;
+    if(d.writable){
+      lanTarget={cam,level:d.level};
+      input.value=d.level||'';
+      $('lan-edit').hidden=input.disabled=false;
+      input.required=false;
+    }
+  }catch(e){if(cam===selectedCam)$('lan-status').textContent=e.message}
+  finally{$('speaker-lan').disabled=false}
+}
+$('speaker-lan').addEventListener('click',()=>checkLan(false));
+$('lan-save').addEventListener('click',()=>checkLan(true));
 function resetSpeakerChoice(){
   speakerTarget=null;
   $('speaker-cancel').hidden=$('speaker-confirm').hidden=true;
@@ -701,8 +734,11 @@ $('speaker-check').addEventListener('click',async ()=>{
     if(selectedCam!==cam)return;
     $('speaker-test').hidden=!d.codec;
     const items=[d.codec?(d.separate?'Canale separato ':'Canale ')+d.codec.toUpperCase():'Canale di ritorno assente'];
+    if(d.cloud?.voice!=null)items.push('Avviso EZVIZ '+d.cloud.voice+' su 100');
+    if(d.cloud?.talk!=null)items.push('Voce EZVIZ '+d.cloud.talk+' su 100');
+    if(d.cloud?.state==='unavailable')items.push('Lettura cloud non riuscita');
     if(d.alarm.volume!=null)items.push('Volume allarme EZVIZ '+d.alarm.volume);
-    else items.push('Volume allarme non comunicato da EZVIZ');
+    else if(d.cloud?.voice==null&&d.cloud?.state!=='unavailable')items.push('Volume allarme non comunicato da EZVIZ');
     if(d.alarm.duration!=null)items.push('Durata EZVIZ '+d.alarm.duration+' s');
     const out=d.output||{};
     if(out.level!=null)items.push('Uscita audio ONVIF '+out.level);
@@ -722,28 +758,32 @@ $('speaker-check').addEventListener('click',async ()=>{
   }catch(e){if(selectedCam===cam)$('speaker-info').textContent=e.message}
   finally{$('speaker-check').disabled=false}
 });
-$('speaker-test').addEventListener('click',()=>{
-  if(!selectedCam)return;
-  speakerTarget=selectedCam;
-  $('speaker-result').textContent='Far suonare solo '+speakerTarget.name+' per 3 secondi tramite Parla?';
-  $('speaker-cancel').hidden=$('speaker-confirm').hidden=false;
-  $('speaker-cancel').focus();
-});
+for(const [id,route,title] of [['speaker-test','talk','Parla'],['speaker-native','native','sirena EZVIZ senza Parla'],['speaker-aac','lan','voce locale EZVIZ senza sirena']]){
+  $(id).addEventListener('click',()=>{
+    if(!selectedCam||$('speaker-test').disabled)return;
+    speakerTarget={cam:selectedCam,route};
+    $('speaker-result').textContent='Far suonare solo '+selectedCam.name+' per 3 secondi tramite '+title+'?'+
+      (route==='native'?' Lo stop via cloud può ritardare.':'');
+    $('speaker-cancel').hidden=$('speaker-confirm').hidden=false;
+    $('speaker-cancel').focus();
+  });
+}
 $('speaker-cancel').addEventListener('click',()=>{resetSpeakerChoice();$('speaker-result').textContent='Prova annullata.'});
 $('speaker-confirm').addEventListener('click',async ()=>{
-  const cam=speakerTarget;
+  const {cam,route}=speakerTarget||{};
   resetSpeakerChoice();
   if(!cam||cam!==selectedCam||$('speaker-test').disabled)return;
-  $('speaker-test').disabled=true;
+  $('speaker-test').disabled=$('speaker-aac').disabled=$('speaker-native').disabled=$('speaker-check').disabled=true;
   $('speaker-result').textContent='Invio della prova sonora…';
   try{
-    const result=await request(camApi('speaker-test',cam.id),{method:'POST',headers:{'X-EAC-Control':'speaker-test'}});
+    const result=await request(camApi('speaker-test',cam.id,'route='+route),{method:'POST',headers:{'X-EAC-Control':'speaker-test'}});
     if(selectedCam===cam)$('speaker-result').textContent='Prova terminata. '+(result.status||'Comando inviato')+'. Verifica il suono sul posto.';
   }catch(e){if(selectedCam===cam)$('speaker-result').textContent=e.message}
-  finally{$('speaker-test').disabled=false}
+  finally{$('speaker-test').disabled=$('speaker-aac').disabled=$('speaker-native').disabled=$('speaker-check').disabled=false}
 });
 function openCamera(cam) {
-  resetOutput();resetSpeakerChoice();
+  resetOutput();resetSpeakerChoice();resetLan();
+  $('speaker-lan').hidden=$('speaker-native').hidden=true;$('lan-status').textContent='';
   $('speaker-test').hidden=true;$('speaker-result').textContent='';$('speaker-info').textContent='';
   selectedCam=cam;$('dialog-title').textContent=cam.name;$('dialog-entity').textContent=cam.entity_id;
   $('cam-name').value=cam.name;$('cam-mode').value=cam.mode;
@@ -760,6 +800,8 @@ async function loadEzvizChoice(cam){
     if(selectedCam!==cam)return;
     const c=d.cameras[cam.id]||{};sel.value=c.choice||'';
     $('speaker-test').hidden=!c.talk;
+    $('speaker-native').hidden=!c.siren;
+    $('speaker-lan').hidden=!c.device||!c.siren;
     $('speaker-result').textContent=c.speaker||(c.talk?'Canale Parla rilevato. Suono da verificare sul posto.':'Canale Parla non rilevato. Premi Verifica per controllarlo senza emettere suoni.');
     const dev=d.devices.find(x=>x.id===c.device);
     const parts=[c.siren&&'sirena',c.light&&'faretto',c.ptz&&'PTZ',c.talk&&'parla'].filter(Boolean);
