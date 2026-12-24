@@ -104,6 +104,69 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
         order = [self.cid, gate]
         self.assertEqual(server.primary_camera_order(self.vision, order), [gate, self.cid])
 
+    async def test_mjpeg_shared_startup_switch_and_cleanup(self):
+        v = self.vision
+        v.sources[self.cid] = "test"
+        v.ai = SimpleNamespace(low_streams={})
+        calls = []
+
+        class Fake:
+            returncode = None
+            def __init__(self):
+                self.stdout = asyncio.StreamReader()
+            def kill(self):
+                self.returncode = -9
+            async def communicate(self):
+                pass
+
+        async def spawn(*args, **kwargs):
+            proc = Fake()
+            calls.append((args, proc))
+            return proc
+
+        async def until(predicate):
+            async with asyncio.timeout(4):
+                while not predicate():
+                    await asyncio.sleep(.01)
+
+        with patch.object(asyncio, "create_subprocess_exec", spawn):
+            a = await self.ingress.get("/api/mjpeg?cam=" + self.cid + "&sub=1")
+            b = await self.lan.get("/eacnvr/mjpeg?cam=" + self.cid + "&key=" + v.client_key)
+            self.assertEqual((a.status, b.status), (200, 200))
+            self.assertEqual(len(calls), 1)
+            args, proc = calls[0]
+            self.assertIn("fps=5,scale=-2:360:flags=bilinear", args)
+            v.ai.low_streams[self.cid] = "ai_" + self.cid
+            proc.stdout.feed_data(b"\xff\xd8A\xff\xd9")
+            await until(lambda: len(calls) == 2)
+            self.assertIsNotNone(proc.returncode)
+            self.assertIn("ai_" + self.cid, " ".join(calls[1][0]))
+            async with asyncio.timeout(3):
+                for r in (a, b):
+                    self.assertIn(b"Content-Length: 5", await r.content.readuntil(b"\xff\xd9"))
+                a.close()
+                calls[1][1].stdout.feed_data(b"bad\xff")
+                await asyncio.sleep(.03)
+                calls[1][1].stdout.feed_data(b"\xd8B\xff\xd9")
+                self.assertIn(b"\xd8B", await b.content.readuntil(b"\xff\xd9"))
+                b.close()
+            await until(lambda: not v.tile_relays and calls[1][1].returncode is not None)
+
+    async def test_mjpeg_falls_back_without_changing_ai(self):
+        v = self.vision
+        v.sources[self.cid] = "test"
+        v.ai = SimpleNamespace(low_streams={self.cid: "low"})
+        calls = []
+        async def fail(relay, stream, hw, *args):
+            calls.append((stream, hw))
+            raise EOFError
+        with patch.object(server.TileRelay, "encode", fail), patch.object(server, "hw_decode_args", return_value=["vaapi"]):
+            relay = server.TileRelay(v, self.cid, 360, 5, True)
+            relay.clients.add(asyncio.Queue(1))
+            await asyncio.wait_for(relay.task, 1)
+            self.assertEqual(calls, [("low", True), ("low", False), (self.cid, False)])
+            self.assertEqual(v.ai.low_streams[self.cid], "low")
+
     async def test_ingress_mjpeg_fallback_rejects_unknown_camera(self):
         response = await self.ingress.get("/api/mjpeg?cam=unknown")
         self.assertEqual(response.status, 404)

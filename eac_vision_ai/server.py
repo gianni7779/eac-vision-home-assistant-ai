@@ -15,7 +15,7 @@ from aiohttp import WSMsgType, web
 
 from core import APP_NAME, APP_VERSION, FILE_RE, FFMPEG, HA_REST, HA_WS, GO_API, MAX_CAMERAS, Vision
 import controls
-from ai import VisionAI
+from ai import VisionAI, hw_decode_args
 import hevcfix
 
 HERE = Path(__file__).resolve().parent
@@ -546,35 +546,105 @@ async def nvr_cameras(request: web.Request) -> web.Response:
     return web.json_response({"name": APP_NAME, "cams": cams, "mosaic": False})
 
 
-async def nvr_mjpeg(request: web.Request) -> web.StreamResponse:
-    """Relay a live MJPEG stream for a decoder fallback tile.
+class TileRelay:
+    """One encoder per camera and output format. Slow screens skip stale frames."""
+    def __init__(self, v, cid, height, fps, light):
+        self.v, self.cid = v, cid
+        self.height, self.fps, self.light = height, fps, light
+        self.clients = set()
+        self.task = asyncio.create_task(self.run())
 
-    Keep the normal TV path on the native H264/H265 relay.  Only cameras that
-    fail that path use this small, local conversion; running FFmpeg here is
-    more reliable than asking the embedded go2rtc HTTP MJPEG endpoint to
-    create a nested ffmpeg source for every camera.
-    """
+    def source(self):
+        if self.light:
+            low = getattr(getattr(self.v, "ai", None), "low_streams", {})
+            return low.get(self.cid) or self.cid
+        return self.cid
+
+    def send(self, part):
+        for q in self.clients:
+            if q.full():
+                q.get_nowait()
+            q.put_nowait(part)
+
+    async def run(self):
+        hw = bool(hw_decode_args())
+        failed_low = None
+        retry_at = 0
+        try:
+            while self.clients and self.cid in self.v.sources:
+                preferred = self.source()
+                stream = self.cid if preferred == failed_low and time.monotonic() < retry_at else preferred
+                try:
+                    await self.encode(stream, hw, preferred, retry_at if stream != preferred else None)
+                except (OSError, TimeoutError, EOFError):
+                    if hw:
+                        hw = False
+                    elif stream != self.cid:
+                        failed_low, retry_at = stream, time.monotonic() + 60
+                    else:
+                        return
+        finally:
+            self.send(None)
+
+    async def encode(self, stream, hw, preferred, deadline):
+        rtsp = f"rtsp://127.0.0.1:18554/{quote(stream, safe='')}?video"
+        proc = await asyncio.create_subprocess_exec(
+            FFMPEG, "-hide_banner", "-nostdin", "-loglevel", "error", "-threads", "1",
+            *hw_decode_args(hw), "-rtsp_transport", "tcp", "-i", rtsp,
+            "-an", "-filter_threads", "1", "-vf",
+            f"fps={self.fps},scale=-2:{self.height}:flags=bilinear",
+            "-threads:v", "1", "-q:v", "5", "-f", "mjpeg", "pipe:1",
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        )
+        try:
+            buf = bytearray()
+            while self.source() == preferred and (deadline is None or time.monotonic() < deadline):
+                chunk = await asyncio.wait_for(proc.stdout.read(65536), 9)
+                if not chunk:
+                    raise EOFError
+                buf.extend(chunk)
+                while True:
+                    start = buf.find(b"\xff\xd8")
+                    if start < 0:
+                        del buf[:-1]
+                        break
+                    end = buf.find(b"\xff\xd9", start + 2)
+                    if end < 0:
+                        if len(buf) > 4 * 1024**2:
+                            raise EOFError
+                        break
+                    frame = bytes(buf[start:end+2])
+                    del buf[:end+2]
+                    self.send(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                              + str(len(frame)).encode("ascii") + b"\r\n\r\n" + frame + b"\r\n")
+        finally:
+            if proc.returncode is None:
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+            await proc.communicate()
+
+
+async def nvr_mjpeg(request: web.Request) -> web.StreamResponse:
     v = vision(request)
     cid = request.query.get("cam", "")
     if cid not in v.sources:
         raise web.HTTPNotFound(text="Telecamera non trovata")
-    stream = low_streams(request).get(cid) if request.query.get("sub") == "1" else None
-    stream = stream or cid
     height = request.query.get("h", "")
     height_i = max(240, min(720, int(height))) if height.isdigit() else 360
     fps = request.query.get("fps", "")
     fps_i = max(3, min(10, int(fps))) if fps.isdigit() else 5
-    # go2rtc's RTSP server needs the explicit video track on this relay.
-    rtsp = f"rtsp://127.0.0.1:18554/{quote(stream, safe='')}?video"
-    proc = None
+    light = height_i <= 360 or request.query.get("sub") == "1"
+    key = cid, height_i, fps_i, light
+    if not hasattr(v, "tile_relays"):
+        v.tile_relays = {}
+    relay = v.tile_relays.get(key)
+    if relay is None or relay.task.done():
+        relay = v.tile_relays[key] = TileRelay(v, *key)
+    q = asyncio.Queue(maxsize=1)
+    relay.clients.add(q)
     try:
-        proc = await asyncio.create_subprocess_exec(
-            FFMPEG, "-hide_banner", "-nostdin", "-loglevel", "error",
-            "-rtsp_transport", "tcp", "-i", rtsp,
-            "-an", "-vf", f"scale=-2:{height_i}", "-r", str(fps_i),
-            "-q:v", "5", "-f", "mjpeg", "pipe:1",
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
-        )
         response = web.StreamResponse(headers={
             # Echo Show e alcuni browser non mostrano una sequenza JPEG grezza
             # dichiarata come image/jpeg: vogliono il framing MJPEG completo.
@@ -584,52 +654,26 @@ async def nvr_mjpeg(request: web.Request) -> web.StreamResponse:
             "Connection": "close",
         })
         await response.prepare(request)
-        assert proc.stdout is not None
-        buffer = bytearray()
-        while True:
-            chunk = await proc.stdout.read(64 * 1024)
-            if not chunk:
-                break
-            buffer.extend(chunk)
-            while True:
-                start = buffer.find(b"\xff\xd8")
-                if start < 0:
-                    # Conserva solo il possibile inizio di un marker diviso
-                    # tra due letture del processo FFmpeg.
-                    if len(buffer) > 1:
-                        del buffer[:-1]
-                    break
-                if start:
-                    del buffer[:start]
-                end = buffer.find(b"\xff\xd9", 2)
-                if end < 0:
-                    break
-                frame = bytes(buffer[:end + 2])
-                del buffer[:end + 2]
-                await response.write(
-                    b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
-                    + str(len(frame)).encode("ascii")
-                    + b"\r\n\r\n"
-                    + frame
-                    + b"\r\n"
-                )
-        await response.write_eof()
-        if proc.returncode not in (None, 0):
-            raise web.HTTPBadGateway(text="MJPEG non disponibile")
-        return response
-    except asyncio.CancelledError:
-        raise
-    except ConnectionError:
-        # The TV closing a tile is a normal end of a long-lived stream.
-        return web.StreamResponse()
-    finally:
-        if proc is not None and proc.returncode is None:
-            proc.terminate()
+        while request.transport is not None and not request.transport.is_closing():
             try:
-                await asyncio.wait_for(proc.wait(), 2)
-            except asyncio.TimeoutError:
-                proc.kill()
-                await proc.wait()
+                part = await asyncio.wait_for(q.get(), 2)
+            except TimeoutError:
+                if relay.task.done():
+                    break
+                continue
+            if part is None:
+                break
+            await asyncio.wait_for(response.write(part), 8)
+    except (ConnectionError, TimeoutError):
+        pass
+    finally:
+        relay.clients.discard(q)
+        if not relay.clients:
+            if v.tile_relays.get(key) is relay:
+                del v.tile_relays[key]
+            relay.task.cancel()
+            await asyncio.gather(relay.task, return_exceptions=True)
+    return response
 
 
 def primary_camera_order(v, selected):
@@ -929,6 +973,10 @@ async def main() -> None:
         print("EAC Vision Home Assistant avviato: ingress 8099, client locali 8767", flush=True)
         await stopper.wait()
     finally:
+        tasks = [r.task for r in getattr(v, "tile_relays", {}).values()]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         await v.ai.stop()
         await v.stop()
         await lan_runner.cleanup()

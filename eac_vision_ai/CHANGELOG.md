@@ -1,3 +1,7 @@
+## 0.2.51
+
+Le dirette MJPEG piccole passano al profilo leggero anche quando diventa disponibile dopo l'avvio. Gli schermi con lo stesso formato condividono la conversione. Le registrazioni e i rilevamenti restano invariati.
+
 ## 0.2.50
 
 Con Solo zone attivo il filtro precede tracciamento, verifiche aggiuntive e salvataggio. I rilevamenti esterni sono esclusi. Le telecamere senza zona mantengono la copertura completa. Lo storico preesistente rimane disponibile.
