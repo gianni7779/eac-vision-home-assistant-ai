@@ -667,10 +667,33 @@ function resetSpeakerChoice(){
   speakerTarget=null;
   $('speaker-cancel').hidden=$('speaker-confirm').hidden=true;
 }
+let outputState=null;
+function resetOutput(){
+  outputState=null;
+  $('speaker-level-controls').hidden=true;
+  $('speaker-level').disabled=true;
+}
+$('speaker-level-save').addEventListener('click',async ()=>{
+  const target=outputState, field=$('speaker-level');
+  if(!target||target.cam!==selectedCam||!field.checkValidity())return;
+  const level=field.valueAsNumber;
+  if(!Number.isInteger(level)||level===target.previous)return;
+  const button=$('speaker-level-save');
+  button.disabled=field.disabled=$('speaker-check').disabled=true;
+  try{
+    const out=await request(camApi('speaker-level',target.cam.id,'previous='+target.previous+'&level='+level),
+       {method:'POST',headers:{'X-EAC-Control':'speaker-level'}});
+    if(outputState!==target)return;
+    target.previous=out.level;
+    $('speaker-info').textContent='Livello riletto dalla telecamera '+out.level+' (da '+field.min+' a '+field.max+').';
+  }catch(e){if(outputState===target){resetOutput();$('speaker-info').textContent=e.message}}
+  finally{button.disabled=$('speaker-check').disabled=false;if(outputState===target)field.disabled=false}
+});
 $('speaker-check').addEventListener('click',async ()=>{
   const cam=selectedCam;
   if(!cam||$('speaker-test').disabled)return;
   resetSpeakerChoice();
+  resetOutput();
   $('speaker-check').disabled=true;
   $('speaker-info').textContent='Lettura del canale e del volume, senza riprodurre suoni…';
   try{
@@ -681,7 +704,17 @@ $('speaker-check').addEventListener('click',async ()=>{
     if(d.alarm.volume!=null)items.push('Volume allarme EZVIZ '+d.alarm.volume);
     else items.push('Volume allarme non comunicato da EZVIZ');
     if(d.alarm.duration!=null)items.push('Durata EZVIZ '+d.alarm.duration+' s');
-    if(d.output?.level!=null)items.push('Uscita audio ONVIF '+d.output.level);
+    const out=d.output||{};
+    if(out.level!=null)items.push('Uscita audio ONVIF '+out.level);
+    if(out.min!=null&&out.max!=null){
+      items.push('Scala da '+out.min+' a '+out.max);
+      if(out.max>out.min){
+        outputState={cam,previous:out.level};
+        const field=$('speaker-level');
+        field.min=out.min;field.max=out.max;field.value=out.level;field.disabled=false;
+        $('speaker-level-controls').hidden=false;
+      }
+    }
     if(d.output?.direction)items.push('Priorità audio '+d.output.direction);
     if(d.output?.level==null&&!d.output?.direction)items.push('Livello locale non disponibile');
     $('speaker-info').textContent=items.join(' · ');
@@ -710,7 +743,7 @@ $('speaker-confirm').addEventListener('click',async ()=>{
   finally{$('speaker-test').disabled=false}
 });
 function openCamera(cam) {
-  resetSpeakerChoice();
+  resetOutput();resetSpeakerChoice();
   $('speaker-test').hidden=true;$('speaker-result').textContent='';$('speaker-info').textContent='';
   selectedCam=cam;$('dialog-title').textContent=cam.name;$('dialog-entity').textContent=cam.entity_id;
   $('cam-name').value=cam.name;$('cam-mode').value=cam.mode;

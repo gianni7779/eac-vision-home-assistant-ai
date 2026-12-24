@@ -115,8 +115,9 @@ def output_fields(root) -> dict:
     return result
 
 
-async def read_output_level(source: str) -> dict:
-    """Two read-only ONVIF operations on the configured LAN camera. No redirects."""
+async def read_output_level(source: str, *, change: tuple[int, int] | None = None) -> dict:
+    """Read the configured device. A write requires a separate explicit request and a verified range."""
+    from xml.sax.saxutils import escape
     try:
         uri = urlsplit(source)
         if uri.scheme != "onvif" or not uri.hostname or not uri.username:
@@ -128,7 +129,7 @@ async def read_output_level(source: str) -> dict:
         host = f"[{ip}]" if ip.version == 6 else str(ip)
         base = f"http://{host}:{port}"
         auth = aiohttp.DigestAuthMiddleware(unquote(uri.username), unquote(uri.password or ""))
-        async with asyncio.timeout(5), aiohttp.ClientSession(middlewares=(auth,), trust_env=False) as session:
+        async with asyncio.timeout(10 if change else 6), aiohttp.ClientSession(middlewares=(auth,), trust_env=False) as session:
             async def read(path, ns, action, param=""):
                 ns = "http://www.onvif.org/ver10/" + ns + "/wsdl"
                 payload = ('<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:m="' + ns +
@@ -155,7 +156,54 @@ async def read_output_level(source: str) -> dict:
                     or media.username is not None or not re.fullmatch(r"/onvif/[a-zA-Z0-9_/-]+", media.path)):
                 return {}
             result = await read(media.path, "media", "GetAudioOutputConfigurations")
-            return output_fields(result) if result is not None else {}
+            info = output_fields(result) if result is not None else {}
+            if "level" not in info:
+                return info
+            configs = result.findall(".//{*}GetAudioOutputConfigurationsResponse/{*}Configurations")
+            if len(configs) != 1 or not configs[0].get("token"):
+                return info
+            cfg = configs[0]
+            param = "<m:ConfigurationToken>" + escape(cfg.get("token")) + "</m:ConfigurationToken>"
+            try:
+                opts = await read(media.path, "media", "GetAudioOutputConfigurationOptions", param)
+                if opts is None or opts.find(".//{*}OutputLevelRange") is None:
+                    opts = await read(media.path, "media", "GetAudioOutputConfigurationOptions")
+                rng = opts.find(".//{*}OutputLevelRange") if opts is not None else None
+                if rng is None:
+                    return info
+                low = int(rng.findtext("{*}Min") or "")
+                high = int(rng.findtext("{*}Max") or "")
+            except (TypeError, ValueError, ET.ParseError, aiohttp.ClientError):
+                return info
+            if not -99999 <= low <= info["level"] <= high <= 99999:
+                return info
+            info.update(min=low, max=high)
+            if change is None:
+                return info
+            previous, level = change
+            if (previous != info["level"] or low == high or not low <= level <= high
+                    or type(level) is not int or type(previous) is not int or level == previous):
+                return info
+            field = cfg.find("{*}OutputLevel")
+            if field is None or not cfg.findtext("{*}OutputToken"):
+                return info
+            # Keep name, token, output, primacy and all device extensions untouched.
+            cfg.tag = "{http://www.onvif.org/ver10/media/wsdl}Configuration"
+            cfg.tail = None
+            field.text = str(level)
+            param = ET.tostring(cfg, encoding="unicode") + "<m:ForcePersistence>true</m:ForcePersistence>"
+            ack = await read(media.path, "media", "SetAudioOutputConfiguration", param)
+            if ack is None or ack.find(".//{*}SetAudioOutputConfigurationResponse") is None:
+                return info
+            fresh = await read(media.path, "media", "GetAudioOutputConfigurations")
+            if fresh is None:
+                return {}
+            again = fresh.findall(".//{*}GetAudioOutputConfigurationsResponse/{*}Configurations")
+            if len(again)!=1 or again[0].get("token") != cfg.get("token"):
+                return {}
+            verified = output_fields(fresh)
+            verified.update(min=low, max=high, confirmed=verified.get("level")==level)
+            return verified
     except (TimeoutError, aiohttp.ClientError, ET.ParseError, ValueError, UnicodeError, LookupError):
         return {}
 
@@ -1086,6 +1134,23 @@ def add_routes(app: web.Application, controls_of, cid_of, prefix: str = "/eacnvr
     async def diag(request):
         return web.json_response(await diagnostics(controls_of(request)))
 
+    async def output_level(request):
+        if request.headers.get("X-EAC-Control") != "speaker-level":
+            raise web.HTTPForbidden(text="Usa il comando volume in Configura")
+        cid = cid_of(request)
+        c = controls_of(request)
+        if cid in c.tones or c.v.states.get("script.eac_vision_sirene", {}).get("state") == "on":
+            raise web.HTTPConflict(text="Attendi la fine dell’allarme")
+        params = request.query
+        if not all(len(params.getall(k, []))==1 and re.fullmatch(r"-?[0-9]{1,5}",params[k])
+                   for k in ("previous","level")):
+            raise web.HTTPBadRequest(text="Indica il livello attuale e quello desiderato")
+        info = await read_output_level(c.v.sources.get(cid, ""),
+                                       change=(int(params["previous"]),int(params["level"])))
+        if not info.get("confirmed"):
+            raise web.HTTPConflict(text="Modifica non confermata dalla telecamera. Verifica nuovamente il livello.")
+        return web.json_response({"level":info["level"]})
+
     async def speaker_check(request):
         if request.headers.get("X-EAC-Control") != "speaker-check":
             raise web.HTTPForbidden(text="Usa il pulsante di verifica")
@@ -1093,8 +1158,12 @@ def add_routes(app: web.Application, controls_of, cid_of, prefix: str = "/eacnvr
         c = controls_of(request)
         if cid in c.tones:
             raise web.HTTPConflict(text="Attendi la fine dell’allarme")
-        if not c.talk_codec(cid):
+        # A check requested by the operator must not display startup failures
+        # cached by an automatic probe while the relay was still starting.
+        when, _ = c.extra_probe.get(cid, (-3600., ""))
+        if time.monotonic() - when > 10:
             c._talk_cache.pop(cid, None)
+            c.extra_probe.pop(cid, None)
         codec = await c.probe_talk(cid)
         alarm, output = await asyncio.gather(c.whistle_info(cid), read_output_level(c.v.sources.get(cid, "")))
         return web.json_response({"codec": codec, "separate": c.talk_dest.get(cid) == "speaker_" + cid,
@@ -1115,6 +1184,7 @@ def add_routes(app: web.Application, controls_of, cid_of, prefix: str = "/eacnvr
         return web.json_response({"ok": True, "status": c.tone_status.get(cid, "")})
 
     if prefix != "/eacnvr":
+        app.router.add_post(prefix + "/speaker-level", output_level)
         app.router.add_post(prefix + "/speaker-check", speaker_check)
         app.router.add_post(prefix + "/speaker-test", speaker_test)
         app.router.add_get(prefix + "/diag", diag)

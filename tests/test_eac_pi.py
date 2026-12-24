@@ -640,6 +640,7 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
         async def info(_):
             return filtered
         c.whistle_info = info
+        c.extra_probe[self.cid] = (time.monotonic(), "pcmu")
         c._talk_cache[self.cid] = (time.monotonic(), "pcmu")
         c.talk_dest[self.cid] = "speaker_" + self.cid
         url = "/api/cam/speaker-check?cam=" + self.cid
@@ -667,6 +668,8 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
             async def chunks(n):
                 if b"GetCapabilities" in data:
                     yield ("<Envelope><Media><XAddr>"+destination+"</XAddr></Media></Envelope>").encode()
+                elif b"GetAudioOutputConfigurationOptions" in data:
+                    yield b"<Envelope><Fault/></Envelope>"
                 else:
                     self.assertIn(b"GetAudioOutputConfigurations",data)
                     yield result
@@ -676,14 +679,64 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
         with patch.object(aiohttp.ClientSession,"post",side_effect=post):
             src="onvif://user:password@192.168.1.50:80?subtype=main"
             self.assertEqual(await c.read_output_level(src),{"level":0,"direction":"Client"})
-            self.assertEqual(len(calls),2)
+            self.assertEqual(len(calls),4)
             destination="http://192.168.1.51:80/onvif/Media"
             self.assertEqual(await c.read_output_level(src),{})
-            self.assertEqual(len(calls),3)
+            self.assertEqual(len(calls),5)
             for url in ("rtsp://user:pass@192.168.1.50","onvif://user:pass@127.0.0.1",
                         "onvif://user:pass@example.org","onvif://user:pass@8.8.8.8"):
                 self.assertEqual(await c.read_output_level(url),{})
-            self.assertEqual(len(calls),3)
+            self.assertEqual(len(calls),5)
+
+    async def test_level_range_readback_and_no_write_on_stale_input(self):
+        c = server.controls
+        from unittest.mock import MagicMock
+        writes = []
+        level = 0
+        def post(url, data, **kwargs):
+            async def chunks(n):
+                nonlocal level
+                if b"GetCapabilities" in data:
+                    yield b"<Envelope><Media><XAddr>http://192.168.1.50/onvif/Media</XAddr></Media></Envelope>"
+                elif b"GetAudioOutputConfigurationOptions" in data:
+                    yield b"<Envelope><OutputLevelRange><Min>0</Min><Max>100</Max></OutputLevelRange></Envelope>"
+                elif b"SetAudioOutputConfiguration" in data:
+                    root = c.ET.fromstring(data)
+                    cfg = root.find(".//{*}Configuration")
+                    self.assertEqual(cfg.get("token"),"one")
+                    self.assertEqual(cfg.findtext("{*}OutputToken"),"port1")
+                    self.assertEqual(cfg.findtext("{*}SendPrimacy"),"Auto")
+                    writes.append(int(cfg.findtext("{*}OutputLevel")))
+                    if len(writes)==2:
+                        level = writes[-1]
+                    yield b"<Envelope><SetAudioOutputConfigurationResponse/></Envelope>"
+                else:
+                    yield (f'<Envelope><GetAudioOutputConfigurationsResponse><Configurations token="one">'
+                           '<OutputToken>port1</OutputToken><SendPrimacy>Auto</SendPrimacy>'
+                           f'<OutputLevel>{level}</OutputLevel></Configurations>'
+                           '</GetAudioOutputConfigurationsResponse></Envelope>').encode()
+            ret = MagicMock()
+            ret.__aenter__.return_value = SimpleNamespace(status=200,content=SimpleNamespace(iter_chunked=chunks))
+            return ret
+        with patch.object(aiohttp.ClientSession,"post",side_effect=post):
+            read = c.read_output_level
+            src="onvif://user:password@192.168.1.50:80"
+            self.assertEqual((await read(src))["max"],100)
+            for change in [(1,50),(0,110),(0,-1),(0,0)]:
+                self.assertFalse((await read(src,change=change)).get("confirmed"))
+            self.assertFalse(writes)
+            self.assertFalse((await read(src,change=(0,60)))["confirmed"])
+            self.assertEqual(writes,[60])
+            self.assertTrue((await read(src,change=(0,50)))["confirmed"])
+            self.assertEqual(writes,[60,50])
+        endpoint="/api/cam/speaker-level?cam="+self.cid
+        self.assertEqual((await self.ingress.post(endpoint)).status,403)
+        headers={"X-EAC-Control":"speaker-level"}
+        self.assertEqual((await self.ingress.post(endpoint,headers=headers)).status,400)
+        with patch.object(c,"read_output_level",return_value={"confirmed":True,"level":60}) as check:
+            res=await self.ingress.post(endpoint+"&previous=0&level=60",headers=headers)
+            self.assertEqual(await res.json(),{"level":60})
+            check.assert_awaited_once_with(self.vision.sources[self.cid],change=(0,60))
 
     async def test_speaker_probe_never_sends_audio_and_is_cached(self):
         c = self.vision.controls

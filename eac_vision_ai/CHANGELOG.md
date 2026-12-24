@@ -1,3 +1,7 @@
+## 0.2.59
+
+Verifica canale e volume legge la scala dell’altoparlante. Se la telecamera permette di regolarlo, puoi impostare il volume da Configura. Il livello viene riletto dopo la modifica. Nessuna modifica automatica del volume.
+
 ## 0.2.58
 
 Sul web e in Home Assistant, se una telecamera cade o si ricollega si aggiorna solo il suo riquadro. Verifica canale e volume controlla anche il livello di uscita locale quando la telecamera lo espone tramite ONVIF.
