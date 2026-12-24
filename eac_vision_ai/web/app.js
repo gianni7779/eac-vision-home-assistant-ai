@@ -955,7 +955,7 @@ function selectHistory(zones){
   }
   $('events-label').value=zones?'persona':'';
   $('events-label').disabled=zones;
-  $('events-description').textContent=zones?'Persone rilevate con Solo zone attivo. Senza zona vale tutta l’immagine.':'Tutti i rilevamenti, anche fuori dalle zone.';
+  $('events-description').textContent=zones?'Persone rilevate con Solo zone attivo. Senza zona vale tutta l’immagine.':'Con Solo zone attivo si salvano solo i rilevamenti nelle aree selezionate. Senza zona vale tutta l’immagine.';
   loadEvents();
 }
 $('history-zone').onclick=()=>selectHistory(true);

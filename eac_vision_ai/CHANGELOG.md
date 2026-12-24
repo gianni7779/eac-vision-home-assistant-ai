@@ -1,3 +1,7 @@
+## 0.2.50
+
+Con Solo zone attivo il filtro precede tracciamento, verifiche aggiuntive e salvataggio. I rilevamenti esterni sono esclusi. Le telecamere senza zona mantengono la copertura completa. Lo storico preesistente rimane disponibile.
+
 ## 0.2.49
 
 Lo storico conserva anche i rilevamenti fuori zona. Rilevamenti Solo zone raccoglie le persone rilevate con la protezione attiva nelle aree selezionate o sull'intera immagine delle telecamere senza zona. Avvisi e sensori usano la stessa regola durante la protezione.

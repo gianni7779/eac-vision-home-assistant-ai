@@ -985,30 +985,13 @@ class VisionAI:
     def _tracking(self, cid: str, frame: np.ndarray, mask: np.ndarray, at: int,
                detections: list[dict], idle: bool = False):
         runtime = self.runtime[cid]
-        cfg = self.cam_config(cid)
-        zone = cfg.get("zone") if self.config["zones_only"] else None
-        if not zone:
-            yield from self._track_group(cid, frame, mask, at, detections, idle, runtime, None, False)
-            return
-        # Share the inference. A stronger detection outside must never mask
-        # a crossing inside, even for simultaneous people of the same class.
-        inside, outside = [], []
-        for det in detections:
-            (inside if in_zone(zone, det) else outside).append(det)
-        tracks = runtime["tracks"]
-        yield from self._track_group(cid, frame, mask, at, inside, idle, runtime, zone, False)
-        if tracks is not runtime["tracks"]:
-            return
-        archive = runtime.setdefault("outside", {"tracks": {}, "counts": dict.fromkeys(LABELS, 0)})
-        yield from self._track_group(cid, frame, mask, at, outside, idle, archive, zone, True)
-
-    def _track_group(self, cid, frame, mask, at, detections, idle, runtime, zone, outside):
         tracks = runtime["tracks"]
         memory = runtime.setdefault("static", {})
         cfg = self.cam_config(cid)
         shift = (-.1, 0, .1)[int(cfg["sensitivity"])]
         changed = False
-        detections = prefer_people(detections)
+        zone = cfg.get("zone") if self.config["zones_only"] else None
+        detections = prefer_people([d for d in detections if in_zone(zone, d)])
         # A detection over an event already running of another kind (the cat that
         # sometimes "looks like" a person) belongs to that event.
         used: set[int] = set()
@@ -1079,7 +1062,7 @@ class VisionAI:
                     seen = yield best
                     if tracks is not runtime["tracks"]:
                         return  # the area changed during the asynchronous confirmation
-                    if seen is not None and in_zone(zone, seen) == outside:
+                    if seen is not None and not in_zone(zone, seen):
                         track.update(hits=0)
                         continue
                     if seen is None or not cfg.get(seen["label"], False):
@@ -1423,20 +1406,16 @@ class VisionAI:
     def expire(self):
         now = int(time.time() * 1000)
         for runtime in self.runtime.values():
-            for group in (runtime, runtime.get("outside", {})):
-                self._expire_group(group.get("tracks", {}), now)
+            for label, track in list(runtime["tracks"].items()):
+                if track["event"] and now - track["last"] > 8000:
+                    self.close_event(track)
+                    runtime["tracks"].pop(label)
+                    self.changed()
+                elif not track["event"] and now - track["last"] > 6000 and now > track.get("reject_until", 0):
+                    runtime["tracks"].pop(label)
             if now - runtime["last_infer"] > 4000 and any(runtime["counts"].values()):
                 runtime["counts"] = dict.fromkeys(LABELS, 0)
                 self.changed()
-
-    def _expire_group(self, tracks, now):
-        for label, track in list(tracks.items()):
-            if track["event"] and now - track["last"] > 8000:
-                self.close_event(track)
-                tracks.pop(label)
-                self.changed()
-            elif not track["event"] and now - track["last"] > 6000 and now > track.get("reject_until", 0):
-                tracks.pop(label)
 
     def _load_recent(self):
         paths = sorted(self.event_root.glob("*/eventi.jsonl"), reverse=True)[:7]
@@ -1564,11 +1543,6 @@ class VisionAI:
         self.sensor_sync.set()
         runtime = self.runtime.get(cid)
         if runtime:
-            archive = runtime.pop("outside", {})
-            for track in archive.get("tracks", {}).values():
-                if track["event"]:
-                    self.close_event(track)
-            archive["tracks"] = {}
             for track in runtime["tracks"].values():
                 if track["event"]:
                     self.close_event(track)
