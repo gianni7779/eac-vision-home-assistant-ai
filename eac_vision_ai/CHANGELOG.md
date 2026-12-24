@@ -1,3 +1,7 @@
+## 0.2.58
+
+Sul web e in Home Assistant, se una telecamera cade o si ricollega si aggiorna solo il suo riquadro. Verifica canale e volume controlla anche il livello di uscita locale quando la telecamera lo espone tramite ONVIF.
+
 ## 0.2.57
 
 Parla e sirena usano una sessione ONVIF separata dalla diretta e dalla registrazione. Audio PCMU in pacchetti da 20 ms. La prova controlla il contatore dei pacchetti in uscita. In Configura puoi verificare il canale senza emettere suoni e leggere il volume dell’allarme se EZVIZ lo comunica.

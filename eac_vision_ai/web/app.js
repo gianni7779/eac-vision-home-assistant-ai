@@ -184,6 +184,8 @@ function makeTile(cam, live) {
   // Telecamera staccata (il registratore non riceve i suoi fotogrammi): niente istantanee né live da
   // richiedere, solo l'avviso. Le altre continuano senza ricostruzioni continue della griglia.
   const offline=cam.online===false;
+  tile.dataset.offline=String(offline);
+  tile.dataset.live=String(live);
   if (offline) {
     const note=document.createElement('div'); note.className='tile-offline'; note.textContent='Telecamera offline'; tile.append(note);
   } else {
@@ -216,7 +218,7 @@ function makeTile(cam, live) {
       player.stop();
       startMjpegFallback(message);
     }, {sub:true});
-    players.push({stop(){
+    players.push({tile,stop(){
       disposed=true; clearTimeout(fallbackTimer); mjpeg.removeAttribute('src'); player.stop();
     }}); player.start();
     video.addEventListener('playing',()=>{mjpeg.hidden=true;mjpeg.removeAttribute('src');video.style.display='';error.hidden=true;error.textContent=''});
@@ -239,6 +241,21 @@ function makeTile(cam, live) {
   tile.addEventListener('dragend', () => {for(const item of document.querySelectorAll('#camera-grid .tile'))item.classList.remove('move-target')});
   return tile;
 }
+function refreshTileStatus(grid, cameras) {
+  const cams = new Map(cameras.map(c=>[c.id,c]));
+  for(const old of grid.querySelectorAll('.tile[data-id]')){
+    const cam=cams.get(old.dataset.id);
+    if(!cam || old.dataset.offline===String(cam.online===false))continue;
+    // Do not move or detach any healthy video node on an online/offline edge.
+    const index=players.findIndex(p=>p.tile===old);
+    if(index>=0)players.splice(index,1)[0].stop();
+    const tile=makeTile(cam,old.dataset.live==='true');
+    tile.style.cssText=old.style.cssText;
+    const focused=document.activeElement===old;
+    old.replaceWith(tile);
+    if(focused)tile.focus({preventScroll:true});
+  }
+}
 function renderLive(force=false) {
   if (!state || page !== 'live') return;
   if (detailCamId) return;
@@ -246,10 +263,14 @@ function renderLive(force=false) {
   $('reorder-button').disabled=cams.length<2&&!reorderMode;
   // nello stato c'è "online" (stabile): "recording" oscilla ogni volta che il registratore riprova una
   // telecamera staccata e farebbe rifare e lampeggiare tutta la griglia
-  const signature=cams.map(c=>c.id+':'+c.name+':'+c.online).join('|')+':'+budget+':'+JSON.stringify(currentView());
-  if (!force && signature===visibleIds) return;
+  const signature=JSON.stringify([cams.map(c=>[c.id,c.name]),budget,currentView()]);
+  const grid=$('camera-grid');
+  if (!force && signature===visibleIds) {
+    refreshTileStatus(grid,state.cameras);
+    return;
+  }
   visibleIds=signature; stopPlayers();
-  const grid=$('camera-grid'); grid.replaceChildren();
+  grid.replaceChildren();
   $('empty-live').hidden=cams.length>0; grid.hidden=cams.length===0;
   if (!cams.length) return;
   const view=mainLiveView(cams);
@@ -660,6 +681,9 @@ $('speaker-check').addEventListener('click',async ()=>{
     if(d.alarm.volume!=null)items.push('Volume allarme EZVIZ '+d.alarm.volume);
     else items.push('Volume allarme non comunicato da EZVIZ');
     if(d.alarm.duration!=null)items.push('Durata EZVIZ '+d.alarm.duration+' s');
+    if(d.output?.level!=null)items.push('Uscita audio ONVIF '+d.output.level);
+    if(d.output?.direction)items.push('Priorità audio '+d.output.direction);
+    if(d.output?.level==null&&!d.output?.direction)items.push('Livello locale non disponibile');
     $('speaker-info').textContent=items.join(' · ');
     if(d.codec&&$('speaker-result').textContent.startsWith('Canale Parla non rilevato'))$('speaker-result').textContent='';
   }catch(e){if(selectedCam===cam)$('speaker-info').textContent=e.message}

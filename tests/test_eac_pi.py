@@ -644,10 +644,46 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
         c.talk_dest[self.cid] = "speaker_" + self.cid
         url = "/api/cam/speaker-check?cam=" + self.cid
         self.assertEqual((await self.ingress.post(url)).status,403)
-        result = await self.ingress.post(url,headers={"X-EAC-Control":"speaker-check"})
-        self.assertEqual(await result.json(), {"codec":"pcmu","separate":True,"alarm":filtered})
+        with patch.object(server.controls,"read_output_level",return_value={"level": 1}):
+            result = await self.ingress.post(url,headers={"X-EAC-Control":"speaker-check"})
+        self.assertEqual(await result.json(), {"codec":"pcmu","separate":True,"alarm":filtered,"output":{"level":1}})
         self.assertFalse(c.tones)
         self.assertFalse(c._talk)
+
+    async def test_read_local_level_only_from_own_onvif_service(self):
+        c = server.controls
+        from unittest.mock import MagicMock
+        result = b"""<Envelope xmlns="urn:soap"><GetAudioOutputConfigurationsResponse>
+        <Configurations token="redacted"><OutputLevel>0</OutputLevel>
+        <SendPrimacy>http://www.onvif.org/ver20/HalfDuplex/Client</SendPrimacy>
+        </Configurations></GetAudioOutputConfigurationsResponse></Envelope>"""
+        calls = []
+        destination = "http://192.168.1.50:80/onvif/Media"
+        def post(url, data, **kwargs):
+            self.assertFalse(kwargs["allow_redirects"])
+            self.assertNotIn("password", url)
+            self.assertNotIn("SetAudio", data.decode())
+            calls.append(url)
+            async def chunks(n):
+                if b"GetCapabilities" in data:
+                    yield ("<Envelope><Media><XAddr>"+destination+"</XAddr></Media></Envelope>").encode()
+                else:
+                    self.assertIn(b"GetAudioOutputConfigurations",data)
+                    yield result
+            ret = MagicMock()
+            ret.__aenter__.return_value = SimpleNamespace(status=200,content=SimpleNamespace(iter_chunked=chunks))
+            return ret
+        with patch.object(aiohttp.ClientSession,"post",side_effect=post):
+            src="onvif://user:password@192.168.1.50:80?subtype=main"
+            self.assertEqual(await c.read_output_level(src),{"level":0,"direction":"Client"})
+            self.assertEqual(len(calls),2)
+            destination="http://192.168.1.51:80/onvif/Media"
+            self.assertEqual(await c.read_output_level(src),{})
+            self.assertEqual(len(calls),3)
+            for url in ("rtsp://user:pass@192.168.1.50","onvif://user:pass@127.0.0.1",
+                        "onvif://user:pass@example.org","onvif://user:pass@8.8.8.8"):
+                self.assertEqual(await c.read_output_level(url),{})
+            self.assertEqual(len(calls),3)
 
     async def test_speaker_probe_never_sends_audio_and_is_cached(self):
         c = self.vision.controls

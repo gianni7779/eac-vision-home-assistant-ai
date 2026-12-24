@@ -25,7 +25,9 @@ import re
 import tempfile
 import time
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit, unquote
+from ipaddress import ip_address
+from xml.etree import ElementTree as ET
 
 import aiohttp
 from aiohttp import web
@@ -96,6 +98,66 @@ def whistle_fields(value, depth=0) -> dict:
             if fields:
                 return fields
     return {}
+
+
+def output_fields(root) -> dict:
+    # ONVIF levels are device-specific, not necessarily a percentage.
+    result = {}
+    for cfg in root.findall(".//{*}GetAudioOutputConfigurationsResponse/{*}Configurations"):
+        level = (cfg.findtext("{*}OutputLevel") or "").strip()
+        direction = (cfg.findtext("{*}SendPrimacy") or "").strip().rsplit("/", 1)[-1]
+        if re.fullmatch(r"-?[0-9]{1,5}", level):
+            result["level"] = int(level)
+        if direction in ("Client", "Server", "Auto"):
+            result["direction"] = direction
+        if result:
+            break
+    return result
+
+
+async def read_output_level(source: str) -> dict:
+    """Two read-only ONVIF operations on the configured LAN camera. No redirects."""
+    try:
+        uri = urlsplit(source)
+        if uri.scheme != "onvif" or not uri.hostname or not uri.username:
+            return {}
+        ip = ip_address(uri.hostname)
+        if not ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast:
+            return {}
+        port = uri.port or 80
+        host = f"[{ip}]" if ip.version == 6 else str(ip)
+        base = f"http://{host}:{port}"
+        auth = aiohttp.DigestAuthMiddleware(unquote(uri.username), unquote(uri.password or ""))
+        async with asyncio.timeout(5), aiohttp.ClientSession(middlewares=(auth,), trust_env=False) as session:
+            async def read(path, ns, action, param=""):
+                ns = "http://www.onvif.org/ver10/" + ns + "/wsdl"
+                payload = ('<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:m="' + ns +
+                           '"><s:Body><m:' + action + '>' + param + '</m:' + action + '></s:Body></s:Envelope>')
+                mime = 'application/soap+xml; charset=utf-8; action="' + ns + '/' + action + '"'
+                async with session.post(base+path, data=payload.encode(), headers={"Content-Type": mime},
+                                        allow_redirects=False) as r:
+                    if r.status != 200:
+                        return None
+                    buf = bytearray()
+                    async for block in r.content.iter_chunked(8192):
+                        buf.extend(block)
+                        if len(buf)>131072:
+                            return None
+                    if b"<!DOCTYPE" in buf.upper() or b"\x00" in buf:
+                        return None
+                    return ET.fromstring(buf)
+            caps = await read("/onvif/device_service", "device", "GetCapabilities", "<m:Category>Media</m:Category>")
+            if caps is None:
+                return {}
+            # Never follow a service URL to another host or send credentials there.
+            media = urlsplit(caps.findtext(".//{*}Media/{*}XAddr") or "")
+            if (media.scheme != "http" or media.hostname != uri.hostname or (media.port or 80) != port
+                    or media.username is not None or not re.fullmatch(r"/onvif/[a-zA-Z0-9_/-]+", media.path)):
+                return {}
+            result = await read(media.path, "media", "GetAudioOutputConfigurations")
+            return output_fields(result) if result is not None else {}
+    except (TimeoutError, aiohttp.ClientError, ET.ParseError, ValueError, UnicodeError, LookupError):
+        return {}
 
 
 class SpeakerRejected(Exception):
@@ -1034,8 +1096,9 @@ def add_routes(app: web.Application, controls_of, cid_of, prefix: str = "/eacnvr
         if not c.talk_codec(cid):
             c._talk_cache.pop(cid, None)
         codec = await c.probe_talk(cid)
+        alarm, output = await asyncio.gather(c.whistle_info(cid), read_output_level(c.v.sources.get(cid, "")))
         return web.json_response({"codec": codec, "separate": c.talk_dest.get(cid) == "speaker_" + cid,
-                                  "alarm": await c.whistle_info(cid)})
+                                  "alarm": alarm, "output": output})
 
     async def speaker_test(request):
         if request.headers.get("X-EAC-Control") != "speaker-test":
