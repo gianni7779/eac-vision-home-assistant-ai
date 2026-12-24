@@ -105,6 +105,40 @@ def aac_frames(wav):
     return list(iter_hcnetsdk_talk_aac_frames(io.BytesIO(proc.stdout)))[:46]
 
 
+def talk_error(exc):
+    # The SDK may include device details. Return fixed, non-identifying messages only.
+    if isinstance(exc, TimeoutError):
+        return "nessuna risposta in tempo"
+    if isinstance(exc, ConnectionRefusedError):
+        return "collegamento rifiutato"
+    message = str(exc)
+    if "does not report the supported" in message:
+        return "formato di chiamata incompatibile con AAC 16 kHz"
+    if "does not match the selected camera" in message:
+        return "associazione della telecamera da controllare"
+    if "format query refused" in message:
+        return "lettura del formato rifiutata dalla telecamera"
+    if "refused (status" in message:
+        return "apertura della chiamata rifiutata dalla telecamera"
+    if isinstance(exc, OSError):
+        return "collegamento locale interrotto"
+    if isinstance(exc, (ImportError, AttributeError, TypeError)):
+        return "modulo voce non disponibile"
+    return "chiamata locale non disponibile"
+
+
+def check_talk(source, serial):
+    try:
+        client = lan_client(source, serial)
+        if client is None:
+            return False, "dati locali non disponibili"
+        with client.open_talk(voice_channel=1, timeout=4., duration_seconds=6.):
+            pass
+        return True, "chiamata AAC aperta e chiusa senza inviare audio"
+    except Exception as exc:
+        return False, talk_error(exc)
+
+
 def lan_test(source, serial, wav, stop):
     count = 0
     try:
@@ -122,8 +156,8 @@ def lan_test(source, serial, wav, stop):
                 if stop.wait(max(0, start + count * .064 - time.monotonic())):
                     break
         return count == len(frames), f"EZVIZ LAN · {count} blocchi AAC inviati · sessione chiusa"
-    except Exception:
+    except Exception as exc:
         if count:
             return False, f"EZVIZ LAN · sessione interrotta dopo {count} blocchi. Nessuna ripetizione."
-        return False, "EZVIZ LAN · apertura o invio non riuscito. Nessuna ripetizione."
+        return False, "EZVIZ LAN · " + talk_error(exc) + ". Nessuna ripetizione."
 

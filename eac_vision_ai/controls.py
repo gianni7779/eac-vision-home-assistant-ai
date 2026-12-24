@@ -229,6 +229,8 @@ class Controls:
         self._siren_restore: dict[str, list] = {}
         self.last_siren: dict[str, str] = {}
         self.audio_test = {}
+        self.speaker_reason = {}
+        self.speaker_alts = {}
         self.last_lan = {}
         self.audio_lock = {}
         self._talk: dict[str, float] = {}
@@ -837,10 +839,20 @@ class Controls:
                 now = time.monotonic()
                 last, codec = self.extra_probe.get(cid, (-3600., ""))
                 if now - last > (1800 if codec else 60):
-                    codec = await self._speaker_codec("speaker_" + cid)
+                    dest = "speaker_" + cid
+                    codec = await self._speaker_codec(dest)
+                    if not codec and self.speaker_reason.get(dest) not in ("access","timeout"):
+                        other = await self.secondary_speaker(cid)
+                        if other:
+                            dest = other
+                            codec = await self._speaker_codec(dest)
+                    if codec:
+                        self.talk_dest[cid] = dest
+                    else:
+                        self.talk_dest.pop(cid, None)
                     self.extra_probe[cid] = (time.monotonic(), codec)
                 if codec:
-                    self.talk_dest[cid] = "speaker_" + cid
+                    self.talk_dest.setdefault(cid, "speaker_" + cid)
                     self._talk_cache[cid] = (time.monotonic(), codec)
                     return codec
         else:
@@ -855,28 +867,76 @@ class Controls:
         self._talk_cache[cid] = (time.monotonic() - 90, "")
         return ""
 
+    async def secondary_speaker(self, cid):
+        # Reuse only the profile that the same camera advertised to the AI.
+        # An alternative speaker is a lazy relay alias. It must not be added
+        # as another consumer to the recording or motion analysis streams.
+        sources = getattr(self.v, "sources", {})
+        src = sources.get(cid)
+        cfg = self.speaker_alts.get(cid)
+        if not cfg or cfg[0] != src or not self.v.session:
+            return ""
+        dest = "speaker_sub_" + cid
+        try:
+            async with asyncio.timeout(2), self.v.session.put(self.go_api + "/api/streams",
+                    params={"name":dest, "src":cfg[1]+"#backchannel=1#timeout=70"}) as response:
+                return dest if response.status in (200, 201, 204) else ""
+        except (aiohttp.ClientError, TimeoutError):
+            return ""
+
+    @staticmethod
+    def _reason(message):
+        line = str(message).lower()
+        if "401" in line or "403" in line or "unauthorized" in line:
+            return "access"
+        if "453" in line or "busy" in line or "too many" in line:
+            return "busy"
+        if "timeout" in line or "timed out" in line:
+            return "timeout"
+        if "wrong response on describe" in line or "describe" in line:
+            return "describe"
+        if "can't find stream" in line or "not found" in line:
+            return "missing"
+        return "unavailable"
+
     async def _speaker_codec(self, dest: str) -> str:
-        codec = ""
+        # Audio-only first avoids opening a third video connection on cameras
+        # already serving their main and low profile. Some cameras offer only
+        # a video track plus backchannel, so retain the original video check.
+        self.speaker_reason[dest] = "unavailable"
         try:
             assert self.v.session
-            params = {"src": dest}
-            if dest.startswith("speaker_"):
-                params["video"] = "copy"
-            async with asyncio.timeout(4), self.v.session.get(self.go_api + "/api/streams", params=params) as r:
-                info = await r.json(content_type=None) if r.status == 200 else {}
-            for prod in (info or {}).get("producers") or []:
-                for media in prod.get("medias") or []:
-                    m = str(media).lower()
-                    if m.startswith("audio") and "sendonly" in m:
-                        codec = ("pcmu" if "pcmu" in m else "pcma" if "pcma" in m else
-                                 "opus" if "opus" in m else "aac" if "mpeg4-generic" in m or "aac" in m else "")
-                        if codec:
-                            break
-                if codec:
-                    break
+            async with asyncio.timeout(4):
+                for kind in (("audio","video") if dest.startswith("speaker_") else ("",)):
+                    params = {"src":dest}
+                    if kind:
+                        params[kind] = "copy"
+                    async with self.v.session.get(self.go_api + "/api/streams", params=params) as r:
+                        if r.status != 200:
+                            cause = self._reason(await r.content.read(1024))
+                            self.speaker_reason[dest] = cause
+                            if cause in ("access", "busy", "timeout"):
+                                return ""
+                            continue
+                        info = await r.json(content_type=None)
+                    for prod in (info or {}).get("producers") or []:
+                        for media in prod.get("medias") or []:
+                            m = str(media).lower()
+                            if m.startswith("audio") and "sendonly" in m:
+                                for name, codec in (("pcmu","pcmu"),("pcma","pcma"),("opus","opus"),
+                                                    ("mpeg4-generic","aac"),("aac","aac")):
+                                    if name in m:
+                                        self.speaker_reason[dest] = "ready"
+                                        return codec
+                    self.speaker_reason[dest] = "no_output"
+                    # A valid SDP describes all tracks irrespective of which
+                    # one was requested. Do not start video just to repeat it.
+                    return ""
+        except TimeoutError:
+            self.speaker_reason[dest] = "timeout"
         except Exception:
-            return ""
-        return codec
+            pass
+        return ""
 
     def stop_tones(self, cid=None) -> None:
         for name, stop in list(self.audio_test.items()):
@@ -1312,8 +1372,13 @@ def add_routes(app: web.Application, controls_of, cid_of, prefix: str = "/eacnvr
         source = c.v.sources.get(cid, "")
         cloud, output = await asyncio.gather(c.cloud_audio(cid), read_output_level(source))
         alarm = await c.whistle_info(cid) if "voice" not in cloud else {}
-        return web.json_response({"codec": codec, "separate": c.talk_dest.get(cid) == "speaker_" + cid,
-                                  "alarm": alarm, "cloud": cloud, "output": output})
+        result = {"codec": codec, "separate": c.talk_dest.get(cid, "").startswith("speaker_"),
+                  "alarm": alarm, "cloud": cloud, "output": output}
+        if c.talk_dest.get(cid) == "speaker_sub_" + cid and codec:
+            result["secondary"] = True
+        if not codec:
+            result["channels"] = [c.speaker_reason.get(k + cid) for k in ("speaker_", "speaker_sub_")]
+        return web.json_response(result)
 
     async def local_speaker(request):
         if request.headers.get("X-EAC-Control") != "speaker-lan":
@@ -1326,6 +1391,16 @@ def add_routes(app: web.Application, controls_of, cid_of, prefix: str = "/eacnvr
         origin = (serial, source)
         when, prev_origin, level = c.last_lan.get(cid, (-600, None, None))
         change = None
+        if request.query.get("check") == "voice":
+            if origin!=prev_origin or level is None or time.monotonic()-when > 300:
+                raise web.HTTPConflict(text="Rileggi il livello locale prima della verifica")
+            stop = threading.Event()
+            c.audio_test[cid] = stop
+            try:
+                ready, message = await asyncio.to_thread(ezspeaker.check_talk,source,serial)
+                return web.json_response({"ready":ready,"message":message})
+            finally:
+                c.audio_test.pop(cid,None)
         if request.query.get("level") is not None:
             if (not re.fullmatch(r"[0-9]{1,3}",request.query["level"]) or level is None or origin!=prev_origin
                     or time.monotonic()-when > 300 or str(level)!=request.query.get("previous")):

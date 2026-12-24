@@ -592,6 +592,38 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(seen, ["speaker_" + cid])
         self.assertEqual(c.talk_dest[cid], "speaker_" + cid)
 
+    async def test_unavailable_primary_uses_only_separate_secondary(self):
+        c=self.vision.controls
+        cid=self.cid
+        async def codec(dest):
+            return "pcmu" if dest == "speaker_sub_"+cid else ""
+        c._speaker_codec = codec
+        with patch.object(c, "secondary_speaker", return_value="speaker_sub_"+cid) as alias:
+            self.assertEqual(await c.probe_talk(cid),"pcmu")
+            alias.assert_awaited_once_with(cid)
+            self.assertEqual(c.talk_dest[cid], "speaker_sub_"+cid)
+            c._talk_cache.pop(cid)
+            self.assertEqual(await c.probe_talk(cid),"pcmu")
+            self.assertEqual(c.talk_dest[cid], "speaker_sub_"+cid)
+        c.speaker_alts[cid] = ("onvif://other", "onvif://other?subtype=sub")
+        self.assertEqual(await c.secondary_speaker(cid),"")
+
+    def test_audio_diagnostics_redact_unknown_replies(self):
+        import ezspeaker as ez
+        c=self.vision.controls
+        self.assertEqual(c._reason("401 unauthorized rtsp://user:pass@camera"),"access")
+        self.assertEqual(c._reason("453 Not Enough Bandwidth"),"busy")
+        self.assertEqual(c._reason("rtsp://user:pass@camera"),"unavailable")
+        self.assertNotIn("secret",ez.talk_error(ValueError("secret")))
+        self.assertIn("AAC",ez.talk_error(ValueError("Camera does not report the supported 16 kHz/32 kbps AAC format")))
+        with patch.object(ez,"lan_client") as build:
+            client=build.return_value
+            self.assertTrue(ez.check_talk("","")[0])
+            chan=client.open_talk.return_value
+            chan.__exit__.assert_called_once()
+            chan.__enter__.return_value.send_audio.assert_not_called()
+            chan.__enter__.return_value.receive_audio.assert_not_called()
+
     def test_isolated_volume_sources(self):
         import ezspeaker as ez
         serial = "EXAMPLE01"

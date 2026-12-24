@@ -820,6 +820,11 @@ class VisionAI:
             width, height = int(streams[0].get("width", 0)), int(streams[0].get("height", 0))
             if width >= 640 and height >= 360 and width * height <= 1280 * 720:
                 self.low_streams[cid] = name
+                controls = getattr(self.vision, "controls", None)
+                if controls and hasattr(controls, "speaker_alts"):
+                    controls.speaker_alts[cid] = (source, candidate)
+                    if not controls.talk_codec(cid):
+                        controls.reset_speaker(cid)
                 self.changed()
                 return
 

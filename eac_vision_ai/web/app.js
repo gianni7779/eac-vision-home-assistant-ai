@@ -665,7 +665,8 @@ function renderSettings() {
 let speakerTarget=null, lanTarget=null;
 function resetLan(){
   lanTarget=null;
-  $('lan-edit').hidden=$('speaker-aac').hidden=$('lan-volume').disabled=true;
+  $('lan-edit').hidden=$('speaker-aac').hidden=$('lan-check').hidden=$('lan-volume').disabled=true;
+  $('lan-check-info').textContent='';
 }
 async function checkLan(write){
   const cam=selectedCam, input=$('lan-volume'), prev=lanTarget;
@@ -684,7 +685,7 @@ async function checkLan(write){
       return;
     }
     $('lan-status').textContent='Altoparlante EZVIZ LAN '+d.level+' su 100'+(d.confirmed?' · modifica confermata':'');
-    $('speaker-aac').hidden=false;
+    $('lan-check').hidden=$('speaker-aac').hidden=false;
     if(d.writable){
       lanTarget={cam,level:d.level};
       input.value=d.level||'';
@@ -696,6 +697,20 @@ async function checkLan(write){
 }
 $('speaker-lan').addEventListener('click',()=>checkLan(false));
 $('lan-save').addEventListener('click',()=>checkLan(true));
+$('lan-check').addEventListener('click',async ()=>{
+  const cam=selectedCam;
+  if(!cam||$('speaker-test').disabled)return;
+  resetSpeakerChoice();
+  $('lan-check').disabled=true;
+  $('lan-check-info').textContent='Controllo della chiamata senza inviare audio…';
+  try{
+    const d=await request(camApi('speaker-lan',cam.id,'check=voice'),{method:'POST',headers:{'X-EAC-Control':'speaker-lan'}});
+    if(cam!==selectedCam)return;
+    $('lan-check-info').textContent='Voce LAN · '+d.message;
+    $('speaker-aac').hidden=!d.ready;
+  }catch(e){if(cam===selectedCam)$('lan-check-info').textContent=e.message}
+  finally{$('lan-check').disabled=false}
+});
 function resetSpeakerChoice(){
   speakerTarget=null;
   $('speaker-cancel').hidden=$('speaker-confirm').hidden=true;
@@ -734,6 +749,10 @@ $('speaker-check').addEventListener('click',async ()=>{
     if(selectedCam!==cam)return;
     $('speaker-test').hidden=!d.codec;
     const items=[d.codec?(d.separate?'Canale separato ':'Canale ')+d.codec.toUpperCase():'Canale di ritorno assente'];
+    if(d.secondary)items.push('Profilo secondario');
+    const why={access:'accesso rifiutato',timeout:'tempo scaduto',busy:'occupato',describe:'descrizione RTSP rifiutata',
+      missing:'sorgente mancante',no_output:'uscita non offerta dalla camera',unavailable:'collegamento non disponibile'};
+    (d.channels||[]).forEach((k,i)=>{if(why[k])items.push((i?'Secondario, ':'Principale, ')+why[k])});
     if(d.cloud?.voice!=null)items.push('Avviso EZVIZ '+d.cloud.voice+' su 100');
     if(d.cloud?.talk!=null)items.push('Voce EZVIZ '+d.cloud.talk+' su 100');
     if(d.cloud?.state==='unavailable')items.push('Lettura cloud non riuscita');
