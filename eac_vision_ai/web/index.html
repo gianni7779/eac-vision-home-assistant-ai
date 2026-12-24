@@ -55,7 +55,8 @@
       <section class="record-events panel"><div class="timeline-heading"><div><span class="eyebrow">RILEVAMENTI DEL GIORNO</span><h2>Vai a un evento</h2></div><span id="record-events-count" class="pill">0</span></div><div id="record-events-list" class="record-events-list"><p class="muted">Scegli una telecamera e un giorno.</p></div></section>
     </section>
     <section id="events-page" class="page inner-page" hidden>
-      <div class="section-head"><div><span class="eyebrow">RILEVAMENTO AI</span><h1>Eventi rilevati</h1><p>Persone, veicoli e animali in movimento, con istantanea e accesso alla registrazione.</p></div><button id="events-refresh" type="button">⟳ Aggiorna</button></div>
+      <div class="section-head"><div><span class="eyebrow">RILEVAMENTO AI</span><h1>Eventi rilevati</h1><p id="events-description">Tutti i rilevamenti, anche fuori dalle zone.</p></div><button id="events-refresh" type="button">⟳ Aggiorna</button></div>
+      <div role="group" aria-label="Archivio eventi"><button id="history-all" type="button" class="primary" aria-pressed="true">Tutti</button> <button id="history-zone" type="button" aria-pressed="false">Rilevamenti Solo zone</button></div>
       <div class="record-controls panel"><label>Telecamera <select id="events-cam"><option value="">Tutte</option></select></label><label>Tipo <select id="events-label"><option value="">Tutti</option><option value="persona">Persone</option><option value="veicolo">Veicoli</option><option value="animale">Animali</option></select></label><label>Giorno <input id="events-day" type="date" aria-label="Giorno degli eventi"></label><span id="events-status" class="muted">Caricamento…</span></div>
       <div id="events-list" class="events-grid"></div><button id="events-more" type="button" hidden>Mostra eventi precedenti</button>
     </section>
@@ -76,6 +77,6 @@
   </main>
   <dialog id="camera-dialog"><form id="camera-form" method="dialog"><div class="dialog-heading"><div><span class="eyebrow">TELECAMERA ONVIF</span><h2 id="dialog-title">Configura telecamera</h2></div><button id="dialog-close" type="button" aria-label="Chiudi">×</button></div><p id="dialog-entity" class="muted"></p><label>Nome<input id="cam-name" maxlength="80" required></label><p id="source-hint" class="muted">Il flusso viene preso dall’integrazione ONVIF di Home Assistant.</p><label>Registrazione<select id="cam-mode"><option value="continuous">Continua · 24 ore su 24</option><option value="off">Spenta</option></select></label><label class="check"><input id="cam-selected" type="checkbox"> Mostra nella vista Principale</label><label>Account EZVIZ (sirena, faretto, PTZ, impostazioni)<select id="cam-ezviz"><option value="">Automatico</option><option value="none">Nessuno</option></select></label><p id="cam-ezviz-hint" class="muted"></p><div class="dialog-actions"><button type="submit" class="primary">Salva telecamera</button></div></form></dialog>
   <dialog id="camset-dialog" class="camset-dialog"><form method="dialog"><div class="dialog-heading"><div><span class="eyebrow">HOME ASSISTANT · EZVIZ E ONVIF</span><h2 id="camset-title">Impostazioni</h2></div><button id="camset-close" type="button" aria-label="Chiudi">×</button></div><p id="camset-hint" class="muted"></p><div id="camset-list" class="camset-list"></div></form></dialog><div id="toast" role="status" aria-live="polite"></div>
-  <script src="web/app.js?v=48" defer></script>
+  <script src="web/app.js?v=49" defer></script>
 </body>
 </html>

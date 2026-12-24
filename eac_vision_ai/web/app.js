@@ -946,11 +946,26 @@ async function saveAI(body){
   try{await request('api/ai/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});await loadAISettings();toast('Rilevamento AI aggiornato')}
   catch(error){toast(error.message);await loadAISettings()}
 }
+let zoneHistory=false;
+function selectHistory(zones){
+  zoneHistory=zones;
+  for(const [id,selected] of [['history-zone',zones],['history-all',!zones]]){
+    $(id).classList.toggle('primary',selected);
+    $(id).setAttribute('aria-pressed',String(selected));
+  }
+  $('events-label').value=zones?'persona':'';
+  $('events-label').disabled=zones;
+  $('events-description').textContent=zones?'Persone rilevate con Solo zone attivo. Senza zona vale tutta l’immagine.':'Tutti i rilevamenti, anche fuori dalle zone.';
+  loadEvents();
+}
+$('history-zone').onclick=()=>selectHistory(true);
+$('history-all').onclick=()=>selectHistory(false);
 async function loadEvents(more=false){
   const requestId=++eventRequest;
   if(!more){eventCursor=0;$('events-list').replaceChildren()}
   $('events-status').textContent='Caricamento eventi…';
   const params=new URLSearchParams({cam:$('events-cam').value,label:$('events-label').value,limit:'60'});
+  if(zoneHistory)params.set('scope','zones');
   const day=$('events-day').value;
   if(day)params.set('day',day);
   else if(more&&eventCursor)params.set('before',String(eventCursor));

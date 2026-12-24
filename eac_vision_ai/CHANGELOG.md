@@ -1,3 +1,7 @@
+## 0.2.49
+
+Lo storico conserva anche i rilevamenti fuori zona. Rilevamenti Solo zone raccoglie le persone rilevate con la protezione attiva nelle aree selezionate o sull'intera immagine delle telecamere senza zona. Avvisi e sensori usano la stessa regola durante la protezione.
+
 ## 0.2.48
 
 Avvisi simultanei con cursore persistente, coda web e invii Companion per evento e dispositivo con recupero automatico.

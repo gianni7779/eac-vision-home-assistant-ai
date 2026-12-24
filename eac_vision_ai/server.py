@@ -791,12 +791,15 @@ async def ai_events(request: web.Request) -> web.Response:
     cam, label = request.query.get("cam", ""), request.query.get("label", "")
     if label and label not in {"persona", "veicolo", "animale"}:
         raise web.HTTPBadRequest(text="Tipo di evento non valido")
+    zones = request.query.get("scope") == "zones"
     if "day" in request.query:
         try:
-            return web.json_response(ai_of(request).day_events(request.query["day"], cam, label))
+            detector = ai_of(request)
+            items = detector.day_events(request.query["day"], cam, label)
+            return web.json_response([e for e in items if detector.zone_event(e)] if zones else items)
         except ValueError as exc:
             raise web.HTTPBadRequest(text=str(exc)) from exc
-    return web.json_response(ai_of(request).events(cam, label, before, limit))
+    return web.json_response(ai_of(request).events(cam, label, before, limit, zones=zones))
 
 
 async def ai_image(request: web.Request) -> web.FileResponse:

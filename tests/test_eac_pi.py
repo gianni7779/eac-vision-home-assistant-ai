@@ -656,7 +656,9 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
                     if v["attributes"]["camera_id"] == self.cid}
         detect(.7)
         self.assertEqual(set(states().values()), {"off"})
-        self.assertFalse(detector.events())
+        self.assertFalse(detector.events()[0]["in_zone"])
+        self.assertFalse(detector.events(zones=True))
+        self.assertFalse(detector.alert_page(0, 100))
         detect(.1)
         self.assertEqual(states(),dict(persona="on",rilevamento="on",veicolo="off",animale="off"))
         rt["tracks"]["persona"]["last"] -= 9000
@@ -730,15 +732,48 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
         for offset in (0, 400):
             detector.follow(self.cid, frame, mask, at + offset, outside)
         self.assertFalse(runtime["tracks"])
-        self.assertFalse(detector.events())
+        self.assertTrue(detector.events())
+        self.assertFalse(detector.events(zones=True))
+        self.assertFalse(detector.alert_page(0,100))
         inside = {"label": "persona", "score": .88, "box": [.2, .1, .3, .7]}
         detector.follow(self.cid, frame, mask, at + 800, outside + [inside])
         self.assertEqual(detector.events()[0]["box"], inside["box"])
+        self.assertEqual(len(detector.events(zones=True)), 1)
+        self.assertEqual(len(detector.alert_page(0,100)), 1)
+        self.assertEqual(len(detector.events()), 2)
         detector.set_zones(False)
         self.assertTrue(detector.events()[0]["end"])
         self.assertFalse(runtime["tracks"])
         detector.follow(self.cid, frame, mask, at + 1200, outside[:1])
-        self.assertEqual(len(detector.events()), 2)
+        self.assertEqual(len(detector.events()), 3)
+        self.assertEqual(len(detector.events(zones=True)), 1)
+
+    async def test_zone_archive_and_notifications(self):
+        detector = self.vision.ai = ai.VisionAI(self.vision)
+        detector.set(dict(cam=self.cid, zone=[0,0,.5,1]))
+        detector.set_zones(True)
+        frame = np.zeros((360,640,3), dtype=np.uint8)
+        at = int(time.time()*1000)
+        def add(label, x, offset):
+            return detector.publish(self.cid, label, dict(score=.91, box=[x,.1,.2,.6]), frame, at+offset)
+        outside = add("persona", .7, 0)
+        inside = add("persona", .1, 1)
+        add("veicolo", .2, 2)
+        add("animale", .7, 3)
+        detector.set(dict(cam=self.cid, zone=None))
+        full = add("persona", .7, 4)
+        detector.set_zones(False)
+        add("persona", .1, 5)
+        self.assertFalse(detector.wants_alert(dict(enabled=True,labels=["persona"],zone_alerts=True), outside))
+        self.assertEqual([e["id"] for e in detector.alert_page(0,100) if e["zones_only"]], [inside["id"],full["id"]])
+        day = datetime.fromtimestamp(at/1000).strftime("%Y-%m-%d")
+        for client, url in [(self.ingress,"/api/ai/events?limit=60"), (self.lan,"/eacnvr/events?key="+self.vision.client_key)]:
+            for suffix in ("", "&day="+day):
+                rows = await (await client.get(url+suffix)).json()
+                self.assertEqual(len(rows),6)
+                rows = await (await client.get(url+suffix+"&scope=zones")).json()
+                self.assertEqual({e["id"] for e in rows},{inside["id"],full["id"]})
+        self.assertEqual(detector.events(limit=1,zones=True)[0]["id"], full["id"])
 
     async def test_ai_zone_verification(self):
         detector = self.vision.ai = ai.VisionAI(self.vision)
@@ -920,7 +955,7 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
         first = await page(0)
         self.assertEqual(len(first), 5)
         second = await page(first[-1]["seq"])
-        self.assertEqual([e["id"] for e in first + second], list("01234568"))
+        self.assertEqual([e["id"] for e in first + second], list("0123456"))
         self.assertFalse(await page(second[-1]["seq"]))
         def pending(d):
             with closing(d.alert_db()) as db:

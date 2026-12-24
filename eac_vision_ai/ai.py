@@ -449,6 +449,7 @@ class VisionAI:
         self.tasks: list[asyncio.Task] = []
         self.runtime: dict[str, dict] = {}
         self.recent: list[dict] = []
+        self.zone_recent: list[dict] = []
         self.event_root = core.DATA / "ai_events"
         self.alert_file = core.DATA / "alerts.sqlite3"
         self.alert_wake = asyncio.Event()
@@ -984,13 +985,30 @@ class VisionAI:
     def _tracking(self, cid: str, frame: np.ndarray, mask: np.ndarray, at: int,
                detections: list[dict], idle: bool = False):
         runtime = self.runtime[cid]
+        cfg = self.cam_config(cid)
+        zone = cfg.get("zone") if self.config["zones_only"] else None
+        if not zone:
+            yield from self._track_group(cid, frame, mask, at, detections, idle, runtime, None, False)
+            return
+        # Share the inference. A stronger detection outside must never mask
+        # a crossing inside, even for simultaneous people of the same class.
+        inside, outside = [], []
+        for det in detections:
+            (inside if in_zone(zone, det) else outside).append(det)
+        tracks = runtime["tracks"]
+        yield from self._track_group(cid, frame, mask, at, inside, idle, runtime, zone, False)
+        if tracks is not runtime["tracks"]:
+            return
+        archive = runtime.setdefault("outside", {"tracks": {}, "counts": dict.fromkeys(LABELS, 0)})
+        yield from self._track_group(cid, frame, mask, at, outside, idle, archive, zone, True)
+
+    def _track_group(self, cid, frame, mask, at, detections, idle, runtime, zone, outside):
         tracks = runtime["tracks"]
         memory = runtime.setdefault("static", {})
         cfg = self.cam_config(cid)
         shift = (-.1, 0, .1)[int(cfg["sensitivity"])]
         changed = False
-        zone = cfg.get("zone") if self.config["zones_only"] else None
-        detections = prefer_people([d for d in detections if in_zone(zone, d)])
+        detections = prefer_people(detections)
         # A detection over an event already running of another kind (the cat that
         # sometimes "looks like" a person) belongs to that event.
         used: set[int] = set()
@@ -1061,7 +1079,7 @@ class VisionAI:
                     seen = yield best
                     if tracks is not runtime["tracks"]:
                         return  # the area changed during the asynchronous confirmation
-                    if seen is not None and not in_zone(zone, seen):
+                    if seen is not None and in_zone(zone, seen) == outside:
                         track.update(hits=0)
                         continue
                     if seen is None or not cfg.get(seen["label"], False):
@@ -1099,6 +1117,8 @@ class VisionAI:
                  "label": label, "score": round(det["score"], 2), "start": at, "end": 0,
                  "box": [round(v, 4) for v in det["box"]]}
         x, y, w, h = det["box"]
+        zone = self.cam_config(cid).get("zone")
+        event["in_zone"] = in_zone(zone, det) if zone else None
         image = frame.copy()
         color = {"persona": (0, 196, 255), "veicolo": (245, 169, 63), "animale": (100, 217, 76)}[label]
         cv2.rectangle(image, (int(x * 640), int(y * 360)), (int((x + w) * 640), int((y + h) * 360)), color, 3)
@@ -1194,14 +1214,22 @@ class VisionAI:
         return db
 
     @staticmethod
+    def zone_event(event):
+        # Before 0.2.49 armed events were already filtered at detection.
+        return bool(event.get("zones_only") and event.get("label") == "persona"
+                    and event.get("in_zone") is not False)
+
+    @staticmethod
     def wants_alert(choice, event):
         armed = event.get("zones_only", False)
-        if armed and event["label"] != "persona":
+        if armed and not VisionAI.zone_event(event):
             return False
         return ((choice.get("enabled") and event["label"] in choice.get("labels", []))
                 or (armed and choice.get("zone_alerts", False)))
 
     def queue_alert(self, event):
+        if event.get("zones_only") and not self.zone_event(event):
+            return
         # Commit the cursor and all destinations together before any HTTP request.
         now = time.time()
         with closing(self.alert_db()) as db, db:
@@ -1309,8 +1337,8 @@ class VisionAI:
     async def _send_ha_event(self, event: dict):
         zone = self.cam_config(event["cam"]).get("zone")
         active = event.get("zones_only", self.config["zones_only"])
-        inside = in_zone(zone, event) if zone else None
-        if active and inside is False:
+        inside = event["in_zone"] if "in_zone" in event else (in_zone(zone, event) if zone else None)
+        if active and (inside is False or event["label"] != "persona"):
             return
         data = {"camera_id": event["cam"], "camera_name": event["camName"],
                 "label": event["label"], "score": event["score"], "start": event["start"],
@@ -1336,6 +1364,7 @@ class VisionAI:
                 for label, track in rt.get("tracks", {}).items():
                     event = track.get("event")
                     if (event and not event["end"] and cfg.get(label) and now - track["last"] <= 8000
+                            and (not self.config["zones_only"] or label == "persona")
                             and in_zone(zone, event)):
                         active.add(label)
             name = re.sub(r"\s+(?:CS-\S+\s+)?mainStream$", "", cam["name"], flags=re.I)
@@ -1394,16 +1423,20 @@ class VisionAI:
     def expire(self):
         now = int(time.time() * 1000)
         for runtime in self.runtime.values():
-            for label, track in list(runtime["tracks"].items()):
-                if track["event"] and now - track["last"] > 8000:
-                    self.close_event(track)
-                    runtime["tracks"].pop(label)
-                    self.changed()
-                elif not track["event"] and now - track["last"] > 6000 and now > track.get("reject_until", 0):
-                    runtime["tracks"].pop(label)
+            for group in (runtime, runtime.get("outside", {})):
+                self._expire_group(group.get("tracks", {}), now)
             if now - runtime["last_infer"] > 4000 and any(runtime["counts"].values()):
                 runtime["counts"] = dict.fromkeys(LABELS, 0)
                 self.changed()
+
+    def _expire_group(self, tracks, now):
+        for label, track in list(tracks.items()):
+            if track["event"] and now - track["last"] > 8000:
+                self.close_event(track)
+                tracks.pop(label)
+                self.changed()
+            elif not track["event"] and now - track["last"] > 6000 and now > track.get("reject_until", 0):
+                tracks.pop(label)
 
     def _load_recent(self):
         paths = sorted(self.event_root.glob("*/eventi.jsonl"), reverse=True)[:7]
@@ -1430,7 +1463,9 @@ class VisionAI:
                         continue
             except OSError:
                 continue
-        self.recent = sorted(found.values(), key=lambda item: item["start"], reverse=True)[:500]
+        ordered = sorted(found.values(), key=lambda item: item["start"], reverse=True)
+        self.recent = ordered[:500]
+        self.zone_recent = [e for e in ordered if self.zone_event(e)][:500]
 
     async def cleanup(self):
         while True:
@@ -1443,12 +1478,12 @@ class VisionAI:
                     continue
             await asyncio.sleep(3600)
 
-    def events(self, cam: str = "", label: str = "", before: int = 0, limit: int = 60) -> list[dict]:
+    def events(self, cam: str = "", label: str = "", before: int = 0, limit: int = 60, zones=False) -> list[dict]:
         # A low-priority archive recovery job can add past events while the NVR
         # keeps running. Read the small event journal again so they appear in
         # the Events view without restarting the live camera workers.
         self._load_recent()
-        return [event for event in self.recent if (not cam or event["cam"] == cam)
+        return [event for event in (self.zone_recent if zones else self.recent) if (not cam or event["cam"] == cam)
                 and (not label or event["label"] == label) and (not before or event["start"] < before)][:max(1, min(limit, 500))]
 
     def day_events(self, day: str, cam: str = "", label: str = "") -> list[dict]:
@@ -1529,6 +1564,11 @@ class VisionAI:
         self.sensor_sync.set()
         runtime = self.runtime.get(cid)
         if runtime:
+            archive = runtime.pop("outside", {})
+            for track in archive.get("tracks", {}).values():
+                if track["event"]:
+                    self.close_event(track)
+            archive["tracks"] = {}
             for track in runtime["tracks"].values():
                 if track["event"]:
                     self.close_event(track)
@@ -1549,9 +1589,8 @@ class VisionAI:
             except Exception:
                 self.config["zones_only"] = previous
                 raise
-            for cid, cfg in self.config["cams"].items():
-                if cfg.get("zone"):
-                    self.reset_zone_tracks(cid)
+            for cid in set(self.config["cams"]) | set(self.runtime):
+                self.reset_zone_tracks(cid)
             self.changed()
         if not from_ha:
             self.zone_pending = True
