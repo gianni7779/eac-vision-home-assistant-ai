@@ -31,7 +31,7 @@ GO_API = "http://127.0.0.1:11984"
 GO_RTSP = "rtsp://127.0.0.1:18554"
 MAX_CAMERAS = 16
 APP_NAME = "EAC Vision AI Home Assistant"
-APP_VERSION = "0.2.55"
+APP_VERSION = "0.2.56"
 # Con l'orologio di arrivo un fotogramma viene registrato uno o due secondi dopo essere stato ripreso
 # (il nome del file è il secondo in cui si apre il segmento).
 ARRIVAL_LATENCY = 1
@@ -391,6 +391,9 @@ class Vision:
                  'webrtc:', '  listen: ""', 'srtp:', '  listen: ""', 'log:', '  level: warn', 'streams:']
         for cid, cam in self.configured():
             lines.append("  " + cid + ": " + json.dumps(self.sources[cid]))
+            # A separate, lazy ONVIF session for a busy or missing backchannel.
+            if self.sources[cid].startswith("onvif://"):
+                lines.append("  speaker_" + cid + ": " + json.dumps(self.sources[cid] + "#backchannel=1"))
             # Aliases are lazy: grid, AI and recorder never start an audio encoder.
             # Read only from the local relay. Pass native AAC through if available.
             for video in (cid, "ai_" + cid):

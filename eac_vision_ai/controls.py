@@ -70,6 +70,10 @@ def alarm_wave(seconds: int) -> bytes:
     return data.getvalue()
 
 
+class SpeakerRejected(Exception):
+    """The relay explicitly rejected the stream before accepting audio."""
+
+
 class Controls:
     def __init__(self, vision, ha_rest: str, ha_ws: str, go_api: str):
         self.v = vision
@@ -86,6 +90,8 @@ class Controls:
         self.last_siren: dict[str, str] = {}
         self._talk: dict[str, float] = {}
         self.talk_dest: dict[str, str] = {}
+        self.extra_probe: dict[str, tuple[float, str]] = {}
+        self.probing: dict[str, asyncio.Lock] = {}
         self.tones: dict[str, tuple[asyncio.Event, asyncio.Task]] = {}
         self.tone_status: dict[str, str] = {}
         self.speaker_stop_at = -10.0
@@ -561,6 +567,19 @@ class Controls:
                 self.talk_dest[cid] = dest
                 self._talk_cache[cid] = (time.monotonic(), codec)
                 return codec
+        # Do not let a busy live profile hide a capable speaker. Probe only
+        # on demand, with no audio sent and no ongoing third camera connection.
+        if getattr(self.v, "sources", {}).get(cid, "").startswith("onvif://"):
+            async with self.probing.setdefault(cid, asyncio.Lock()):
+                now = time.monotonic()
+                last, codec = self.extra_probe.get(cid, (-3600., ""))
+                if now - last > (1800 if codec else 600):
+                    codec = await self._speaker_codec("speaker_" + cid)
+                    self.extra_probe[cid] = (time.monotonic(), codec)
+                if codec:
+                    self.talk_dest[cid] = "speaker_" + cid
+                    self._talk_cache[cid] = (time.monotonic(), codec)
+                    return codec
         self._talk_cache[cid] = (time.monotonic() - 90, "")
         return ""
 
@@ -568,7 +587,10 @@ class Controls:
         codec = ""
         try:
             assert self.v.session
-            async with self.v.session.get(self.go_api + "/api/streams", params={"src": dest}) as r:
+            params = {"src": dest}
+            if dest.startswith("speaker_"):
+                params["video"] = "copy"
+            async with asyncio.timeout(4), self.v.session.get(self.go_api + "/api/streams", params=params) as r:
                 info = await r.json(content_type=None) if r.status == 200 else {}
             for prod in (info or {}).get("producers") or []:
                 for media in prod.get("medias") or []:
@@ -619,7 +641,9 @@ class Controls:
         async with self.v.session.post(self.go_api + "/api/streams",
                 params={"dst": dest, "src": src}, timeout=aiohttp.ClientTimeout(total=4)) as r:
             if r.status >= 400:
-                raise RuntimeError("Il canale di ritorno ha rifiutato il comando")
+                # Do not include upstream URLs, credentials or file paths in the UI.
+                reason = "Canale di ritorno occupato" if "can't find consumer" in (await r.text()) else "Comando audio rifiutato"
+                raise SpeakerRejected(reason + " (HTTP " + str(r.status) + ")")
 
     async def _play_tone(self, cid, seconds, stop):
         path = None
@@ -638,12 +662,30 @@ class Controls:
                 f.write(alarm_wave(seconds))
             dest = self.talk_dest.get(cid, cid)
             self.tone_status[cid] = "Invio all’altoparlante"
-            await self._speaker_command(dest, "ffmpeg:" + path + "#input=file#audio=" + codec)
+            src = "ffmpeg:" + path + "#input=file#audio=" + codec
+            try:
+                await self._speaker_command(dest, src)
+            except SpeakerRejected:
+                # A timed-out request might already be playing: only retry an
+                # explicit rejection, once, on a fresh isolated session.
+                if (stop.is_set() or dest.startswith("speaker_")
+                        or not getattr(self.v, "sources", {}).get(cid, "").startswith("onvif://")):
+                    raise
+                dest = "speaker_" + cid
+                await self._speaker_command(dest, src)
             ok = True
+            if seconds == 3:
+                deadline = time.monotonic() + 3
             try:
                 await asyncio.wait_for(stop.wait(), max(0., deadline - time.monotonic()))
             except asyncio.TimeoutError:
                 pass
+        except SpeakerRejected as exc:
+            self.tone_status[cid] = str(exc)
+            self._talk_cache.pop(cid, None)
+        except (TimeoutError, aiohttp.ClientError):
+            self.tone_status[cid] = "Nessuna risposta dal canale audio. Stop richiesto."
+            self._talk_cache.pop(cid, None)
         except Exception:
             self.tone_status[cid] = "Invio su altoparlante non riuscito"
         finally:

@@ -641,9 +641,23 @@ function renderSettings() {
   $('settings-live-budget').value=String(budget);
   $('show-camera-names').checked=state.show_names!==false;
 }
-$('speaker-test').addEventListener('click',async ()=>{
-  const cam=selectedCam;
-  if(!cam||!confirm('Far suonare solo '+cam.name+' per 3 secondi tramite il canale Parla?'))return;
+let speakerTarget=null;
+function resetSpeakerChoice(){
+  speakerTarget=null;
+  $('speaker-cancel').hidden=$('speaker-confirm').hidden=true;
+}
+$('speaker-test').addEventListener('click',()=>{
+  if(!selectedCam)return;
+  speakerTarget=selectedCam;
+  $('speaker-result').textContent='Far suonare solo '+speakerTarget.name+' per 3 secondi tramite Parla?';
+  $('speaker-cancel').hidden=$('speaker-confirm').hidden=false;
+  $('speaker-cancel').focus();
+});
+$('speaker-cancel').addEventListener('click',()=>{resetSpeakerChoice();$('speaker-result').textContent='Prova annullata.'});
+$('speaker-confirm').addEventListener('click',async ()=>{
+  const cam=speakerTarget;
+  resetSpeakerChoice();
+  if(!cam||cam!==selectedCam||$('speaker-test').disabled)return;
   $('speaker-test').disabled=true;
   $('speaker-result').textContent='Invio della prova sonora…';
   try{
@@ -653,6 +667,7 @@ $('speaker-test').addEventListener('click',async ()=>{
   finally{$('speaker-test').disabled=false}
 });
 function openCamera(cam) {
+  resetSpeakerChoice();
   $('speaker-test').hidden=true;$('speaker-result').textContent='';
   selectedCam=cam;$('dialog-title').textContent=cam.name;$('dialog-entity').textContent=cam.entity_id;
   $('cam-name').value=cam.name;$('cam-mode').value=cam.mode;

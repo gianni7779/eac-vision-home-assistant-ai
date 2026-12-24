@@ -1,3 +1,7 @@
+## 0.2.56
+
+Canale ONVIF separato su richiesta quando Parla non compare sul live. Nuovo tentativo una sola volta se il dispositivo rifiuta esplicitamente l’invio. La prova sonora ha una conferma interna e indica eventuali errori.
+
 ## 0.2.55
 
 Sulle cam con audio bidirezionale, EAC Vision accompagna l’attivazione della sirena EZVIZ con un segnale sul canale Parla. Arresto manuale e durata limitata. In Configura puoi provare un solo altoparlante per tre secondi senza attivare l’antifurto.

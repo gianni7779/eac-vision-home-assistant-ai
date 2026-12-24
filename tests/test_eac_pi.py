@@ -574,6 +574,45 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(c.tones)
         self.assertEqual(sorted(sent), sorted((n, on) for n in names for on in (True,False)))
 
+    async def test_speaker_fresh_connection_after_explicit_refusal_only(self):
+        c = self.vision.controls
+        cid = self.cid
+        sends = []
+        self.assertIn("speaker_" + cid + ":", self.vision.relay_config())
+        async def send(dest, src):
+            sends.append((dest, bool(src)))
+            if dest == cid and src:
+                raise server.controls.SpeakerRejected("busy")
+            if src:
+                c.stop_tones(cid)
+        c._speaker_command = send
+        c._talk_cache[cid] = (time.monotonic(), "pcma")
+        self.assertTrue(await c.start_tone(cid, 3))
+        self.assertEqual(sends, [(cid, True), ("speaker_"+cid, True), ("speaker_"+cid, False)])
+        sends.clear()
+        async def timeout(dest, src):
+            sends.append((dest, bool(src)))
+            if src:
+                raise TimeoutError
+        c._speaker_command = timeout
+        self.assertFalse(await c.start_tone(cid, 3))
+        self.assertEqual(sends, [(cid, True), (cid, False)])
+
+    async def test_speaker_probe_never_sends_audio_and_is_cached(self):
+        c = self.vision.controls
+        cid = self.cid
+        checked = []
+        async def probe(dest):
+            checked.append(dest)
+            return "pcma" if dest.startswith("speaker_") else ""
+        c._speaker_codec = probe
+        for _ in range(3):
+            c._talk_cache.clear()
+            self.assertEqual(await c.probe_talk(cid), "pcma")
+            self.assertEqual(c.talk_dest[cid], "speaker_"+cid)
+        self.assertEqual(checked.count("speaker_"+cid), 1)
+        self.assertFalse(c.tones)
+
     async def test_return_audio_secondary_profile_and_no_talk(self):
         c = self.vision.controls
         self.vision.ai = SimpleNamespace(low_streams={self.cid:"ai_" + self.cid})
