@@ -14,6 +14,10 @@ Da queste entità nascono:
 from __future__ import annotations
 
 import asyncio
+import io
+import math
+import struct
+import wave
 import json
 import os
 import uuid
@@ -49,6 +53,23 @@ def _mac(value: str) -> str:
     return v if len(v) == 12 else ""
 
 
+def alarm_wave(seconds: int) -> bytes:
+    """Mono alarm for the camera speaker, bounded even if HA or the network drops."""
+    if seconds not in (3, 60):
+        raise ValueError("Durata sirena non valida")
+    # Two alternating tones inside the passband of a narrowband speech codec.
+    data = io.BytesIO()
+    with wave.open(data, "wb") as wav:
+        wav.setparams((1, 2, 8000, 0, "NONE", "NONE"))
+        block = bytearray()
+        for hz in (820, 1180):
+            for i in range(4000):
+                envelope = min(1., i / 80, (3999 - i) / 80)
+                block.extend(struct.pack("<h", int(22000 * envelope * math.sin(math.tau * hz * i / 8000))))
+        wav.writeframes(bytes(block) * seconds)
+    return data.getvalue()
+
+
 class Controls:
     def __init__(self, vision, ha_rest: str, ha_ws: str, go_api: str):
         self.v = vision
@@ -64,6 +85,10 @@ class Controls:
         self._siren_restore: dict[str, list] = {}
         self.last_siren: dict[str, str] = {}
         self._talk: dict[str, float] = {}
+        self.talk_dest: dict[str, str] = {}
+        self.tones: dict[str, tuple[asyncio.Event, asyncio.Task]] = {}
+        self.tone_status: dict[str, str] = {}
+        self.speaker_stop_at = -10.0
         self._talk_cache: dict[str, tuple[float, str]] = {}
         self._cloud: tuple[float, dict | None] = (0.0, None)
         self._cloud_session: tuple[float, str] = (0.0, "")
@@ -417,6 +442,10 @@ class Controls:
                 self.last_siren[cid] = "suono allarme: " + (mode or "sconosciuto")
         elif on:
             self.last_siren[cid] = "nessun selettore del suono allarme in Home Assistant"
+        if on:
+            self.speaker_stop_at = -10.0
+        else:
+            self.stop_tones(cid)
         await self.call("siren", "turn_on" if on else "turn_off", {"entity_id": entity})
         if not on and pending:
             pending[0] = time.monotonic() + 2           # spenta a mano: il suono torna subito com'era
@@ -523,10 +552,23 @@ class Controls:
         hit = self._talk_cache.get(cid)
         if hit and time.monotonic() - hit[0] < 120:
             return hit[1]
+        low = getattr(getattr(self.v, "ai", None), "low_streams", {}).get(cid)
+        for dest in (cid, low):
+            if not dest:
+                continue
+            codec = await self._speaker_codec(dest)
+            if codec:
+                self.talk_dest[cid] = dest
+                self._talk_cache[cid] = (time.monotonic(), codec)
+                return codec
+        self._talk_cache[cid] = (time.monotonic() - 90, "")
+        return ""
+
+    async def _speaker_codec(self, dest: str) -> str:
         codec = ""
         try:
             assert self.v.session
-            async with self.v.session.get(self.go_api + "/api/streams", params={"src": cid}) as r:
+            async with self.v.session.get(self.go_api + "/api/streams", params={"src": dest}) as r:
                 info = await r.json(content_type=None) if r.status == 200 else {}
             for prod in (info or {}).get("producers") or []:
                 for media in prod.get("medias") or []:
@@ -538,15 +580,94 @@ class Controls:
                 if codec:
                     break
         except Exception:
-            codec = hit[1] if hit else ""
-        self._talk_cache[cid] = (time.monotonic(), codec)
+            return ""
         return codec
+
+    def stop_tones(self, cid=None) -> None:
+        if cid is None:
+            self.speaker_stop_at = time.monotonic()
+        for name, (stop, _) in list(self.tones.items()):
+            if cid is None or cid == name:
+                stop.set()
+
+    def siren_change(self, entity: str, old: str, new: str) -> None:
+        # Only react to real transitions, never to an HA startup or state restore.
+        if old == new or not entity.startswith("siren."):
+            return
+        if new == "on" and (old != "off" or time.monotonic() - self.speaker_stop_at < 4):
+            return
+        if new != "on" and not self.tones:
+            return
+        for cid, _ in self.v.configured():
+            if self.quick(cid)["siren"] != entity:
+                continue
+            if new == "on":
+                self.start_tone(cid)
+            else:
+                self.stop_tones(cid)
+            return
+
+    def start_tone(self, cid: str, seconds: int = 60) -> asyncio.Task | None:
+        if cid in self.tones:
+            return None
+        stop = asyncio.Event()
+        task = asyncio.create_task(self._play_tone(cid, seconds, stop))
+        self.tones[cid] = (stop, task)
+        return task
+
+    async def _speaker_command(self, dest, src):
+        async with self.v.session.post(self.go_api + "/api/streams",
+                params={"dst": dest, "src": src}, timeout=aiohttp.ClientTimeout(total=4)) as r:
+            if r.status >= 400:
+                raise RuntimeError("Il canale di ritorno ha rifiutato il comando")
+
+    async def _play_tone(self, cid, seconds, stop):
+        path = None
+        dest = None
+        ok = False
+        deadline = time.monotonic() + seconds
+        try:
+            codec = await self.probe_talk(cid)
+            if not codec:
+                self.tone_status[cid] = "Canale altoparlante non disponibile"
+                return False
+            if stop.is_set():
+                return False
+            fd, path = tempfile.mkstemp(prefix="eac-sirena-", suffix=".wav")
+            with os.fdopen(fd, "wb") as f:
+                f.write(alarm_wave(seconds))
+            dest = self.talk_dest.get(cid, cid)
+            self.tone_status[cid] = "Invio all’altoparlante"
+            await self._speaker_command(dest, "ffmpeg:" + path + "#input=file#audio=" + codec)
+            ok = True
+            try:
+                await asyncio.wait_for(stop.wait(), max(0., deadline - time.monotonic()))
+            except asyncio.TimeoutError:
+                pass
+        except Exception:
+            self.tone_status[cid] = "Invio su altoparlante non riuscito"
+        finally:
+            if dest:
+                # An empty source stops the internal go2rtc producer, not the live stream.
+                try:
+                    await self._speaker_command(dest, "")
+                    if ok:
+                        self.tone_status[cid] = "Audio inviato · arresto inviato"
+                except Exception:
+                    self.tone_status[cid] = "Arresto audio non confermato"
+                    ok = False
+            self.tones.pop(cid, None)
+            if path:
+                Path(path).unlink(missing_ok=True)
+        return ok
 
     async def probe_all(self, cids) -> None:
         for cid in cids:
             await self.probe_talk(cid)
 
     async def talk(self, cid: str, request: web.Request) -> None:
+        if cid in self.tones:
+            raise web.HTTPConflict(text="Ferma la sirena prima di parlare")
         codec = await self.probe_talk(cid)
         if not codec:
             raise web.HTTPNotFound(text="Questa telecamera non accetta l'audio dall'app (manca il canale audio di ritorno)")
@@ -570,7 +691,9 @@ class Controls:
                 raise web.HTTPBadRequest(text="Messaggio vocale vuoto")
             src = "ffmpeg:" + path + "#input=file#audio=" + codec
             assert self.v.session
-            async with self.v.session.post(self.go_api + "/api/streams", params={"dst": cid, "src": src}) as r:
+            if cid in self.tones:
+                raise web.HTTPConflict(text="Ferma la sirena prima di parlare")
+            async with self.v.session.post(self.go_api + "/api/streams", params={"dst": self.talk_dest.get(cid, cid), "src": src}) as r:
                 if r.status >= 400:
                     raise web.HTTPBadGateway(text="La telecamera non ha accettato l'audio")
             # go2rtc legge il file mentre lo invia: lo cancelliamo dopo la riproduzione
@@ -716,6 +839,10 @@ def add_routes(app: web.Application, controls_of, cid_of, prefix: str = "/eacnvr
         c = controls_of(request)
         start = values == ["1"]
         script = "script.eac_vision_sirene"
+        if start:
+            c.speaker_stop_at = -10.0
+        else:
+            c.stop_tones()
         async with c.group_commands:
             state = c.v.states.get(script, {}).get("state")
             if start and state not in ("on", "off"):
@@ -767,7 +894,22 @@ def add_routes(app: web.Application, controls_of, cid_of, prefix: str = "/eacnvr
     async def diag(request):
         return web.json_response(await diagnostics(controls_of(request)))
 
+    async def speaker_test(request):
+        if request.headers.get("X-EAC-Control") != "speaker-test":
+            raise web.HTTPForbidden(text="Usa il pulsante di prova altoparlante")
+        cid = cid_of(request)
+        c = controls_of(request)
+        if c.v.states.get("script.eac_vision_sirene", {}).get("state") == "on":
+            raise web.HTTPConflict(text="Attendi la fine dell’allarme")
+        task = c.start_tone(cid, 3)
+        if task is None:
+            raise web.HTTPConflict(text="Sirena già attiva")
+        if not await asyncio.shield(task):
+            raise web.HTTPBadGateway(text=c.tone_status.get(cid, "Prova non riuscita"))
+        return web.json_response({"ok": True})
+
     if prefix != "/eacnvr":
+        app.router.add_post(prefix + "/speaker-test", speaker_test)
         app.router.add_get(prefix + "/diag", diag)
     elif os.environ.get("SUPERVISOR_TOKEN"):
         async def start_guard(app_):

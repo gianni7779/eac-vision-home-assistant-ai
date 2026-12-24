@@ -543,6 +543,65 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
         denied = await self.lan.get('/eacnvr/hls.m3u8?src=' + self.cid)
         self.assertEqual(denied.status, 403)
 
+    async def test_tones_match_only_real_transitions_and_stop_together(self):
+        import wave
+        c = self.vision.controls
+        names = ["cam" + str(i) for i in range(7)]
+        c.v.configured = lambda: [(n, {}) for n in names]
+        c.quick = lambda n: {"siren":"siren." + n}
+        sent = []
+        async def send(dest, source):
+            if source:
+                with wave.open(source[7:].split("#")[0]) as tone:
+                    self.assertEqual(tone.getnframes(), 60 * tone.getframerate())
+                    self.assertNotEqual(tone.readframes(500), bytes(1000))
+            sent.append((dest, bool(source)))
+        c._speaker_command = send
+        c.siren_change("siren.cam0", None, "on")
+        c.siren_change("siren.cam0", "unavailable", "on")
+        c.siren_change("siren.unrelated", "off", "on")
+        self.assertFalse(c.tones)
+        for n in names:
+            c._talk_cache[n] = (time.monotonic(), "pcma")
+            c.siren_change("siren." + n, "off", "on")
+            c.siren_change("siren." + n, "off", "on")
+        tasks = [task for _, task in c.tones.values()]
+        await asyncio.sleep(0)
+        self.assertEqual(len(sent), 7)
+        c.siren_change("siren.cam0", "on", "off")
+        c.stop_tones()
+        await asyncio.wait_for(asyncio.gather(*tasks), 2)
+        self.assertFalse(c.tones)
+        self.assertEqual(sorted(sent), sorted((n, on) for n in names for on in (True,False)))
+
+    async def test_return_audio_secondary_profile_and_no_talk(self):
+        c = self.vision.controls
+        self.vision.ai = SimpleNamespace(low_streams={self.cid:"ai_" + self.cid})
+        async def check(src):
+            return "pcma" if src.startswith("ai_") else ""
+        c._speaker_codec = check
+        self.assertEqual(await c.probe_talk(self.cid), "pcma")
+        self.assertEqual(c.talk_dest[self.cid], "ai_" + self.cid)
+        self.assertFalse(await c.start_tone("no_backchannel"))
+        self.assertFalse(c.tones)
+        self.assertIn("non disponibile", c.tone_status["no_backchannel"])
+
+    async def test_speaker_test_ingress_only_has_fixed_duration(self):
+        c = self.vision.controls
+        endpoint = "/api/cam/speaker-test?cam=" + self.cid
+        self.assertEqual((await self.ingress.post(endpoint)).status,403)
+        self.assertEqual((await self.ingress.get(endpoint)).status,405)
+        # The LAN wildcard OPTIONS route makes aiohttp reject POST with 405.
+        self.assertEqual((await self.lan.post("/eacnvr/speaker-test?key="+self.vision.client_key)).status,405)
+        calls = []
+        def fake(cid, seconds):
+            calls.append((cid,seconds))
+            return asyncio.create_task(asyncio.sleep(0, result=True))
+        c.start_tone = fake
+        headers = {"X-EAC-Control":"speaker-test"}
+        self.assertEqual((await self.ingress.post(endpoint + "&seconds=60",headers=headers)).status,200)
+        self.assertEqual(calls,[(self.cid,3)])
+
     async def test_global_sirens_explicit_authenticated_post(self):
         calls = []
         async def service(*args):

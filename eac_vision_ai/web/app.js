@@ -641,7 +641,19 @@ function renderSettings() {
   $('settings-live-budget').value=String(budget);
   $('show-camera-names').checked=state.show_names!==false;
 }
+$('speaker-test').addEventListener('click',async ()=>{
+  const cam=selectedCam;
+  if(!cam||!confirm('Far suonare solo '+cam.name+' per 3 secondi tramite il canale Parla?'))return;
+  $('speaker-test').disabled=true;
+  $('speaker-result').textContent='Invio della prova sonora…';
+  try{
+    await request(camApi('speaker-test',cam.id),{method:'POST',headers:{'X-EAC-Control':'speaker-test'}});
+    if(selectedCam===cam)$('speaker-result').textContent='Prova terminata. Audio e arresto inviati. Verifica il suono sul posto.';
+  }catch(e){if(selectedCam===cam)$('speaker-result').textContent=e.message}
+  finally{$('speaker-test').disabled=false}
+});
 function openCamera(cam) {
+  $('speaker-test').hidden=true;$('speaker-result').textContent='';
   selectedCam=cam;$('dialog-title').textContent=cam.name;$('dialog-entity').textContent=cam.entity_id;
   $('cam-name').value=cam.name;$('cam-mode').value=cam.mode;
   $('cam-selected').checked=cam.selected;
@@ -654,7 +666,10 @@ async function loadEzvizChoice(cam){
   sel.length=2;sel.value='';hint.textContent='Ricerca dei dispositivi EZVIZ di Home Assistant…';
   try{const d=await request('api/ezviz');
     for(const dev of d.devices){const o=document.createElement('option');o.value=dev.id;o.textContent=dev.name+(dev.model?' · '+dev.model:'')+(dev.serial?' · '+dev.serial:'');sel.appendChild(o)}
+    if(selectedCam!==cam)return;
     const c=d.cameras[cam.id]||{};sel.value=c.choice||'';
+    $('speaker-test').hidden=!c.talk;
+    $('speaker-result').textContent=c.speaker||(c.talk?'Altoparlante disponibile tramite Parla.':'Canale Parla non rilevato. Il comando EZVIZ potrebbe attivare solo le luci.');
     const dev=d.devices.find(x=>x.id===c.device);
     const parts=[c.siren&&'sirena',c.light&&'faretto',c.ptz&&'PTZ',c.talk&&'parla'].filter(Boolean);
     hint.textContent=!d.devices.length?'Nessun account EZVIZ in Home Assistant: aggiungi l’integrazione EZVIZ per sirena, faretto e PTZ nelle app.':

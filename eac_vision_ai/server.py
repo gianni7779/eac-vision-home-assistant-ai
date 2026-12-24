@@ -99,7 +99,8 @@ async def ezviz_list(request: web.Request) -> web.Response:
         q = v.controls.quick(cid)
         cams[cid] = {"choice": cam.get("ezviz_device", ""), "device": v.controls.ezviz_device_for(cid),
                      "siren": bool(q["siren"]), "light": bool(q["light"]), "ptz": bool(q["ptz"]),
-                     "talk": v.controls.talk_codec(cid) != "", "settings": len(v.controls.entities_for(cid))}
+                     "talk": v.controls.talk_codec(cid) != "", "settings": len(v.controls.entities_for(cid)),
+                     "speaker": v.controls.tone_status.get(cid, "")}
     return web.json_response({"devices": v.controls.ezviz_devices(), "cameras": cams})
 
 
@@ -993,6 +994,8 @@ async def main() -> None:
     lan_runner = web.AppRunner(make_lan(v), access_log=None)
     await ingress_runner.setup()
     await lan_runner.setup()
+    # Match the sirens even when no viewer has opened the camera controls yet.
+    v.tasks.append(asyncio.create_task(v.controls.refresh_devices()))
     try:
         await web.TCPSite(ingress_runner, "0.0.0.0", 8099).start()
         await web.TCPSite(lan_runner, "0.0.0.0", 8767).start()
@@ -1010,6 +1013,8 @@ async def main() -> None:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        v.controls.stop_tones()
+        await asyncio.gather(*(task for _, task in list(v.controls.tones.values())), return_exceptions=True)
         await v.ai.stop()
         await v.stop()
         await lan_runner.cleanup()

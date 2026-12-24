@@ -1,3 +1,7 @@
+## 0.2.55
+
+Sulle cam con audio bidirezionale, EAC Vision accompagna l’attivazione della sirena EZVIZ con un segnale sul canale Parla. Arresto manuale e durata limitata. In Configura puoi provare un solo altoparlante per tre secondi senza attivare l’antifurto.
+
 ## 0.2.54
 
 Confronto della posizione dei veicoli tra fotogrammi per ridurre gli avvisi sulle auto parcheggiate, anche dopo un riavvio e quando passa una persona. In presenza di più auto l’anteprima privilegia quella in movimento.
