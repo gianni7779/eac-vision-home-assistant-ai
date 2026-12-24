@@ -332,6 +332,53 @@ def parked(memory: dict, label: str, box: list[float]) -> bool:
                                       and iou(s["box"], box) > .6 for s in memory.get(label, []))
 
 
+def vehicle_travelled(first: list[float], box: list[float]) -> bool:
+    """Require both edges to shift together, or a substantial approach in depth."""
+    for axis, floor in ((0, .013), (1, .019)):
+        size = min(first[axis+2], box[axis+2])
+        threshold = max(floor, size * .12)
+        a = box[axis] - first[axis]
+        b = a + box[axis+2] - first[axis+2]
+        if a*b > 0 and min(abs(a), abs(b)) >= threshold * .5 and abs(a+b) >= 2*threshold:
+            return True
+    # Driving towards the lens can keep the centre in the same position.
+    ratios = [box[i] / max(first[i], 1e-6) for i in (2, 3)]
+    return min(ratios) > 1.24 or max(ratios) < .8
+
+
+def moving_vehicles(memory: dict, candidates: list[dict], at: int) -> dict[int, dict]:
+    """Associate each car with at most one earlier box, independent of confidence."""
+    previous = [p for p in memory.get("positions", []) if 0 < at - p["at"] <= 6000]
+    links = []
+    for i, det in enumerate(candidates):
+        for j, p in enumerate(previous):
+            a, b = p["last"], det["box"]
+            if any(min(a[k], b[k]) < .52 * max(a[k], b[k]) for k in (2, 3)):
+                continue
+            overlap = iou(a, b)
+            if overlap >= .07:
+                links.append((overlap, i, j))
+    assigned, used = {}, set()
+    for _, i, j in sorted(links, reverse=True):
+        if i not in assigned and j not in used:
+            assigned[i] = previous[j]
+            used.add(j)
+    moving, current = {}, []
+    for i, det in enumerate(candidates):
+        box = det["box"]
+        old = assigned.get(i)
+        origin, since = box, at
+        if old is not None and at - old["since"] <= 12000:
+            origin, since = old["origin"], old["since"]
+            if vehicle_travelled(origin, box):
+                moving[id(det)] = old
+                origin, since = box, at
+        current.append({"at": at, "last": box, "since": since, "origin": origin})
+    # Keep unmatched boxes across a missed inference, never across zone resets.
+    memory["positions"] = (current + [p for j, p in enumerate(previous) if j not in used])[:30]
+    return moving
+
+
 def zone_points(zone):
     if not zone or isinstance(zone[0], list):
         return zone
@@ -1043,20 +1090,34 @@ class VisionAI:
             # Person detection is deliberately a little more permissive: the
             # two-frame tracker and the second look still filter false positives.
             minimum = (.46 if label in {"persona", "animale"} else .50) - shift
-            matches = [d for index, d in enumerate(detections) if index not in used and d["label"] == label
-                       and cfg[label] and d["score"] >= minimum and relevant_motion(label, d, mask)]
+            candidates = [d for index, d in enumerate(detections) if index not in used and d["label"] == label
+                          and cfg[label] and d["score"] >= minimum]
+            if label == "veicolo":
+                # Learn parked cars even on idle checks and before filtering local motion.
+                remember(memory, label, candidates, at)
+                travelling = moving_vehicles(memory, candidates, at)
+            matches = [d for d in candidates if relevant_motion(label, d, mask)]
+            if label == "veicolo":
+                # A higher scoring parked car must not steal a passing car's snapshot.
+                driving = [d for d in matches if id(d) in travelling]
+                if driving:
+                    matches = driving
+                elif tracks.get(label, {}).get("event"):
+                    matches = []  # reflections cannot extend an existing event
             count = len(matches) + absorbed[label]
             if runtime["counts"][label] != count:
                 runtime["counts"][label] = count
                 changed = True
             if not matches:
                 continue
-            remember(memory, label, matches, at)
+            if label != "veicolo":
+                remember(memory, label, matches, at)
             track = tracks.get(label)
             if track and track["event"] is None and at < track.get("reject_until", 0):
                 continue  # just rejected by the second look: not looked at again right away
             if not track or track["event"] is None:
-                matches = [d for d in matches if not parked(memory, label, d["box"])]
+                if label == "veicolo":
+                    matches = [d for d in matches if id(d) in travelling or not parked(memory, label, d["box"])]
                 if not matches:
                     continue
             best = max(matches, key=lambda d: d["score"])
@@ -1069,7 +1130,13 @@ class VisionAI:
                 # movement inside the detected box again loses slow or paused people.
                 # Conferme ravvicinate rispetto all'ultima vista (non all'inizio): con tante camere sullo stesso
                 # processore una camera può essere analizzata ogni 2-3 s e la seconda conferma arrivava tardi.
-                if at - track["last"] > 6000 or at - track["first"] > 15000:
+                if label == "veicolo" and id(best) in travelling:
+                    # The linked earlier box may come from an idle check. A car
+                    # pulling away need not be visible for another two frames.
+                    prior = travelling[id(best)]
+                    track.update(hits=1, first=prior["at"], origin_box=prior["origin"],
+                                 moved=True, motion_seen=False)
+                elif at - track["last"] > 6000 or at - track["first"] > 15000:
                     track.update(hits=0, first=at, origin_box=best["box"],
                                  moved=False, motion_seen=False)
                 track["hits"] += 1
@@ -1083,6 +1150,8 @@ class VisionAI:
                             and moving_in_box(mask, best["box"]))
             if (track["event"] is None and (track["hits"] >= 2 or clear_person)
                     and (track["motion_seen"] or track["moved"])
+                    # Still verify tall objects that may actually be people at night.
+                    and (label != "veicolo" or id(best) in travelling or tall(best["box"]) > .9)
                     # A low-confidence person must either be clearly classified
                     # or move between boxes; this keeps the fan false-positive
                     # guard while admitting distant people who actually walk.
@@ -1099,6 +1168,9 @@ class VisionAI:
                     if seen is None or not cfg.get(seen["label"], False):
                         # From close up it is nothing convincing: no event.
                         track.update(hits=0, reject_until=at + 6000)
+                        continue
+                    if seen["label"] == "veicolo" and (label != "veicolo" or id(best) not in travelling):
+                        # A single close-up relabelling cannot prove vehicle movement.
                         continue
                     if seen["label"] != label:
                         # It was something else (a cat, not a person): the event is of that kind.

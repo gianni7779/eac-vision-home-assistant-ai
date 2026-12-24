@@ -1,3 +1,7 @@
+## 0.2.54
+
+Confronto della posizione dei veicoli tra fotogrammi per ridurre gli avvisi sulle auto parcheggiate, anche dopo un riavvio e quando passa una persona. In presenza di più auto l’anteprima privilegia quella in movimento.
+
 ## 0.2.53
 
 Audio in diretta su richiesta con AAC per i telefoni, senza ricodificare il video. La vista web apre la telecamera con audio quando il browser lo consente. Comando Sirene sul web e nelle app per avviare un minuto o fermare subito il ciclo configurato in Home Assistant tramite script.eac_vision_sirene.

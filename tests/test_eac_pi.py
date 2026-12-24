@@ -1620,6 +1620,72 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ai.pick_verified(det, near)["label"], "animale")
         self.assertIsNone(ai.pick_verified(det, [{"label": "persona", "score": .5, "box": det["box"]}]))
 
+    async def test_vehicle_cold_start_flicker_and_crop_do_not_open_events(self):
+        detector = self.fresh_detector()
+        at = int(time.time() * 1000)
+        frame = np.zeros((360, 640, 3), np.uint8)
+        mask = np.ones((90, 160), dtype=bool)
+        # Alternating scores, small jitter and a crop hiding one side of the car.
+        for i in range(24):
+            left = [.20, .204, .193, .20, .29, .20][i % 6]
+            cars = [{"label":"veicolo","box":[left,.3,.56-left,.27],"score":.94 if i % 2 else .59},
+                    {"label":"veicolo","box":[.6,.2,.3,.25],"score":.62 if i % 2 else .96}]
+            detector.follow(self.cid, frame, mask, at + i * 400, cars)
+        self.assertEqual(len(detector.events()), 0)
+
+    async def test_vehicle_departure_after_idle_and_person_alongside(self):
+        detector = self.fresh_detector()
+        at = int(time.time() * 1000)
+        frame = np.zeros((360, 640, 3), np.uint8)
+        mask = np.zeros((90, 160), dtype=bool)
+        car = {"label":"veicolo","box":[.15,.3,.35,.28],"score":.94}
+        for i in range(7):
+            detector.follow(self.cid, frame, mask, at + i * 4000, [car], idle=True)
+        self.assertTrue(ai.parked(detector.runtime[self.cid]["static"], "veicolo", car["box"]))
+        mask[:] = True
+        person = {"label":"persona","box":[.47,.15,.11,.52],"score":.89}
+        for i in range(3):
+            detector.follow(self.cid, frame, mask, at + 24500 + i * 500, [car, person])
+        self.assertEqual([e["label"] for e in detector.events()], ["persona"])
+        for i, x in enumerate((.17,.19,.21,.23,.25,.27)):
+            detector.follow(self.cid, frame, mask, at + 27000 + i * 500, [dict(car,box=[x,.3,.35,.28])])
+        self.assertEqual(sorted(e["label"] for e in detector.events()), ["persona","veicolo"])
+
+    async def test_vehicle_leaving_parking_has_one_last_frame(self):
+        detector = self.fresh_detector()
+        frame = np.zeros((360, 640, 3), np.uint8)
+        mask = np.zeros((90, 160), bool)
+        at = int(time.time() * 1000)
+        for i in range(7):
+            detector.follow(self.cid, frame, mask, at+i*4000, [
+                {"label":"veicolo","box":[.52,.46,.34,.23],"score":.9}], idle=True)
+        mask[:] = True
+        detector.follow(self.cid, frame, mask, at+25500, [
+            {"label":"veicolo","box":[.63,.46,.34,.23],"score":.91}])
+        self.assertEqual([d["label"] for d in detector.events()], ["veicolo"])
+
+    async def test_vehicle_moving_beside_more_confident_parked_car(self):
+        detector = self.fresh_detector()
+        frame = np.zeros((360, 640, 3), np.uint8)
+        mask = np.ones((90, 160), dtype=bool)
+        at = int(time.time() * 1000)
+        for i, x in enumerate((.53,.59,.65,.71)):
+            detector.follow(self.cid, frame, mask, at + i*500, [
+                {"label":"veicolo","box":[.15,.56,.34,.23],"score":.98},
+                {"label":"veicolo","box":[x,.27,.12,.1],"score":.72}])
+        self.assertEqual(len(detector.events()), 1)
+        self.assertGreater(detector.events()[0]["box"][0], .5)
+
+    async def test_vehicle_reclassified_from_stationary_object_needs_travel(self):
+        detector = self.fresh_detector()
+        at = int(time.time() * 1000)
+        detector.second_look = lambda frame, d: dict(d, label="veicolo")
+        for i in range(3):
+            detector.follow(self.cid, np.zeros((360,640,3), np.uint8), np.ones((90,160),bool),
+                            at+i*400, [{"label":"animale","box":[.3,.3,.15,.1],"score":.86}])
+        self.assertEqual(detector.events(), [])
+
+
     async def test_parked_vehicle_does_not_open_event(self):
         detector = self._fresh_ai()
         frame = np.zeros((360, 640, 3), dtype=np.uint8)
