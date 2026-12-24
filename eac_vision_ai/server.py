@@ -244,8 +244,29 @@ async def set_view_order(request: web.Request) -> web.Response:
     return web.json_response({"selected_order": order})
 
 
+async def latest_preview(request: web.Request, cid: str):
+    ai = getattr(vision(request), "ai", None)
+    if not hasattr(ai, "preview_jpeg"):
+        return None
+    data = await ai.preview_jpeg(cid)
+    if data is None:
+        return None
+    return web.Response(body=data, content_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
+
+
+async def preview(request: web.Request) -> web.Response:
+    response = await latest_preview(request, cid_of(request))
+    if response is None:
+        raise web.HTTPServiceUnavailable(headers={"Retry-After": "1", "Cache-Control": "no-store"})
+    return response
+
+
 async def snapshot(request: web.Request) -> web.Response:
     cid = cid_of(request)
+    if request.query.get("quick") == "1":
+        image = await latest_preview(request, cid)
+        if image is not None:
+            return image
     v = vision(request)
     entity = v.config["cameras"][cid]["entity_id"]
     if not v.token:
@@ -902,6 +923,7 @@ def make_ingress(v: Vision) -> web.Application:
     app.router.add_post("/api/view/order", set_view_order)
     app.router.add_post("/api/views", set_views)
     app.router.add_get("/api/snapshot/{cid}", snapshot)
+    app.router.add_get("/api/preview/{cid}", preview)
     app.router.add_get("/api/live/{cid}", relay_live)
     app.router.add_get("/api/mjpeg", nvr_mjpeg)
     app.router.add_get("/api/recordings/{cid}", recordings)
@@ -932,6 +954,7 @@ def make_lan(v: Vision) -> web.Application:
     app.router.add_get("/eacnvr/hls.m3u8", hls)
     app.router.add_get("/eacnvr/hls/{asset}", hls)
     app.router.add_get("/eacnvr/snapshot", snapshot)
+    app.router.add_get("/eacnvr/preview.jpg", preview)
     app.router.add_get("/eacnvr/days", nvr_days)
     app.router.add_get("/eacnvr/segments", nvr_segments)
     app.router.add_get("/eacnvr/storage", nvr_storage)

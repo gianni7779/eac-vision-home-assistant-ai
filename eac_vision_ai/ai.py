@@ -444,6 +444,9 @@ class VisionAI:
         self.watchers: dict[str, asyncio.Task] = {}
         self.watch_inputs: dict[str, str] = {}
         self.low_streams: dict[str, str] = {}
+        self.preview_frames = {}
+        self.preview_locks = {}
+        self.preview_cache = {}
         self.low_retry_at: dict[str, float] = {}
         self.low_relay = None
         self.tasks: list[asyncio.Task] = []
@@ -773,6 +776,30 @@ class VisionAI:
                 self.changed()
                 return
 
+    async def preview_jpeg(self, cid: str) -> bytes | None:
+        # Reuse the read-only, already decoded image. Encode it only on demand,
+        # at most once per frame across all viewers, off the recorder event loop.
+        if cid not in self.preview_frames:
+            return None
+        async with self.preview_locks.setdefault(cid, asyncio.Lock()):
+            current = self.preview_frames.get(cid)
+            if current is None or time.monotonic() - current[0] > 1.25:
+                return None
+            stamp, image = current
+            cached = self.preview_cache.get(cid)
+            if cached and cached[0] == stamp:
+                return cached[1]
+            try:
+                ok, encoded = await asyncio.to_thread(cv2.imencode, ".jpg", image,
+                                                      [cv2.IMWRITE_JPEG_QUALITY, 78])
+            except cv2.error:
+                return None
+            if not ok or cid not in self.preview_frames or time.monotonic() - stamp > 1.25:
+                return None
+            data = encoded.tobytes()
+            self.preview_cache[cid] = (stamp, data)
+            return data
+
     async def watch(self, cid: str, stream_name: str):
         runtime = self.runtime.setdefault(cid, {"motion": False, "counts": dict.fromkeys(LABELS, 0),
                                                "tracks": {}, "error": "", "watching": False, "last_infer": 0,
@@ -798,6 +825,7 @@ class VisionAI:
                 while True:
                     raw = await asyncio.wait_for(proc.stdout.readexactly(frame_size), timeout=15)
                     frame = np.frombuffer(raw, np.uint8).reshape(360, 640, 3)
+                    self.preview_frames[cid] = (time.monotonic(), frame)
                     now = int(time.time() * 1000)
                     runtime["frames"] += 1
                     runtime["last_frame"] = now
@@ -868,6 +896,9 @@ class VisionAI:
                     self.low_retry_at[cid] = time.monotonic() + 3600
                     return
             finally:
+                self.preview_frames.pop(cid, None)
+                self.preview_cache.pop(cid, None)
+                self.preview_locks.pop(cid, None)
                 if proc:
                     await reap(proc)
                 if stderr_task:

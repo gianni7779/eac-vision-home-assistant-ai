@@ -1,3 +1,7 @@
+## 0.2.52
+
+Anteprima rapida della telecamera selezionata mentre si collega il video principale. Il server riusa l'immagine già decodificata e la prepara solo su richiesta, senza nuovi processi video. La vista web interrompe anche i flussi MJPEG nascosti.
+
 ## 0.2.51
 
 Le dirette MJPEG piccole passano al profilo leggero anche quando diventa disponibile dopo l'avvio. Gli schermi con lo stesso formato condividono la conversione. Le registrazioni e i rilevamenti restano invariati.

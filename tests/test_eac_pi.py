@@ -657,6 +657,43 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await remote.json(), await local.json())
         self.assertEqual((await self.ingress.get(f"/api/noise/{self.cid}?day=wrong")).status, 400)
 
+    async def test_preview_live_reuses_frame_with_authentication_and_expiry(self):
+        ai_service = self.vision.ai = ai.VisionAI(self.vision)
+        url = "/eacnvr/preview.jpg?cam=" + self.cid
+        self.assertEqual((await self.lan.get(url)).status, 403)
+        url += "&key=" + self.vision.client_key
+        self.assertEqual((await self.lan.get(url)).status, 503)
+        self.assertEqual((await self.ingress.get("/api/preview/unknown")).status, 404)
+        pixels = np.zeros((360, 640, 3), np.uint8)
+        ai_service.preview_frames[self.cid] = (time.monotonic(), pixels)
+        with patch.object(ai.cv2, "imencode", wraps=ai.cv2.imencode) as encode:
+            responses = await asyncio.gather(self.lan.get(url),
+                self.ingress.get("/api/preview/" + self.cid),
+                self.ingress.get("/api/snapshot/" + self.cid + "?quick=1"))
+            self.assertEqual(encode.call_count, 1)
+            for r in responses:
+                self.assertEqual(r.status, 200)
+                self.assertIn("no-store", r.headers["Cache-Control"])
+                self.assertEqual(r.content_type, "image/jpeg")
+            frames = [await r.read() for r in responses]
+            self.assertEqual(len(set(frames)), 1)
+            self.assertEqual(ai.cv2.imdecode(np.frombuffer(frames[0], np.uint8), 1).shape, pixels.shape)
+            ai_service.preview_frames[self.cid] = (time.monotonic(), pixels + 127)
+            self.assertNotEqual(await (await self.lan.get(url)).read(), frames[0])
+            ai_service.preview_frames[self.cid] = (time.monotonic() - 3, pixels)
+            self.assertEqual((await self.lan.get(url)).status, 503)
+            self.assertEqual(encode.call_count, 2)
+
+    async def test_preview_seven_cameras_no_cross_talk(self):
+        service = self.vision.ai = ai.VisionAI(self.vision)
+        for i in range(7):
+            cid = str(i)
+            service.preview_frames[cid] = (time.monotonic(), np.full((360,640,3), i*30, np.uint8))
+        frames = await asyncio.gather(*(service.preview_jpeg(str(i)) for i in range(7)))
+        for i, data in enumerate(frames):
+            decoded = ai.cv2.imdecode(np.frombuffer(data, np.uint8), 1)
+            self.assertAlmostEqual(float(decoded.mean()), i * 30, delta=1)
+
     async def test_ai_config_events_and_snapshot(self):
         self.vision.ai = ai.VisionAI(self.vision)
         self.assertEqual(self.vision.ai.config["max_cameras"], 16)

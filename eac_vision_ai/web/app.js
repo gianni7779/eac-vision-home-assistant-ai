@@ -187,18 +187,18 @@ function makeTile(cam, live) {
   if (offline) {
     const note=document.createElement('div'); note.className='tile-offline'; note.textContent='Telecamera offline'; tile.append(note);
   } else {
-  const image = document.createElement('img'); image.className='tile-snapshot'; image.alt=''; image.loading='lazy'; image.draggable=false; image.src=apiUrl('api/snapshot/'+encodeURIComponent(cam.id)+'?t='+Date.now()); tile.append(image);
+  const image = document.createElement('img'); image.className='tile-snapshot'; image.alt=''; image.loading='lazy'; image.draggable=false; image.src=apiUrl('api/snapshot/'+encodeURIComponent(cam.id)+'?quick=1&t='+Date.now()); tile.append(image);
   if (live) {
     const video=document.createElement('video'); video.autoplay=true; video.muted=true; video.playsInline=true; video.style.opacity='0';
     video.addEventListener('playing',()=>{video.style.opacity='1'});
     tile.append(video);
     const mjpeg=document.createElement('img'); mjpeg.className='live-fallback'; mjpeg.alt=''; mjpeg.draggable=false; mjpeg.hidden=true; tile.append(mjpeg);
     const error=document.createElement('div'); error.className='tile-error'; error.hidden=true; tile.append(error);
-    let fallbackTimer=0;
+    let fallbackTimer=0, disposed=false;
     const startMjpegFallback=message => {
       // Controlla l'attributo reale: dopo removeAttribute('src'), la proprietà
       // .src può comunque risolvere all'URL della pagina e bloccare il retry.
-      if (mjpeg.getAttribute('src')) return;
+      if (disposed || mjpeg.getAttribute('src')) return;
       // Durante l'avvio del relay lascia visibile l'ultima snapshot: Echo Show
       // altrimenti mostra un riquadro grigio finché il primo frame MJPEG arriva.
       video.style.display='none'; image.style.display='';
@@ -207,6 +207,7 @@ function makeTile(cam, live) {
     };
     mjpeg.addEventListener('load',()=>{error.hidden=true;error.textContent='';image.style.display='none';mjpeg.hidden=false});
     mjpeg.addEventListener('error',()=>{
+      if(disposed)return;
       mjpeg.hidden=true;image.style.display='';error.textContent='Live non disponibile · nuova prova…';error.hidden=false;
       clearTimeout(fallbackTimer);fallbackTimer=setTimeout(()=>{mjpeg.removeAttribute('src');startMjpegFallback('Riconnessione')},3000);
     });
@@ -215,7 +216,9 @@ function makeTile(cam, live) {
       player.stop();
       startMjpegFallback(message);
     }, {sub:true});
-    players.push(player); player.start();
+    players.push({stop(){
+      disposed=true; clearTimeout(fallbackTimer); mjpeg.removeAttribute('src'); player.stop();
+    }}); player.start();
     video.addEventListener('playing',()=>{mjpeg.hidden=true;mjpeg.removeAttribute('src');video.style.display='';error.hidden=true;error.textContent=''});
   }
   }
@@ -300,11 +303,45 @@ function updateDetailAudioButton() {
   button.textContent=!detailAudioChecked?'🔇 Audio in attesa':detailAudioAvailable?(detailAudioOn?'🔊 Audio attivo':'🔇 Attiva audio'):'🔇 Audio non disponibile';
   button.setAttribute('aria-pressed',String(detailAudioOn));
 }
+let previewJob=null;
+function stopPreview(){
+  const job=previewJob;
+  if(!job)return;
+  previewJob=null;
+  clearTimeout(job.timer);
+  job.controller.abort();
+  if(job.url)URL.revokeObjectURL(job.url);
+}
+function startPreview(id){
+  stopPreview();
+  const image=$('detail-snapshot');
+  image.removeAttribute('src');
+  const job=previewJob={controller:new AbortController()};
+  const tick=async()=>{
+    if(previewJob!==job || detailCamId!==id)return;
+    try {
+      const res=await fetch(apiUrl('api/preview/'+encodeURIComponent(id)),{cache:'no-store',signal:job.controller.signal});
+      if(!res.ok)throw Error();
+      const blob=await res.blob();
+      if(previewJob!==job || detailCamId!==id)return;
+      const old=job.url;
+      image.src=job.url=URL.createObjectURL(blob);
+      if(old)URL.revokeObjectURL(old);
+      job.timer=setTimeout(tick,320);
+    }catch{
+      if(previewJob!==job || detailCamId!==id)return;
+      image.src=apiUrl('api/snapshot/'+encodeURIComponent(id)+'?t='+Date.now());
+      job.timer=setTimeout(tick,1800);
+    }
+  };
+  tick();
+}
 function startDetailStream(id, withAudio) {
   if(detailCamId!==id)return;
   clearTimeout(detailRetryTimer);
   if(detailPlayer){detailPlayer.stop();detailPlayer=null}
   const video=$('detail-video');
+  if(!previewJob)startPreview(id);
   video.pause();video.removeAttribute('src');video.load();video.style.opacity='0';video.muted=true;
   const player=new MsePlayer(video,id,message=>{
     if(detailCamId!==id||detailPlayer!==player)return;
@@ -339,6 +376,7 @@ function loadDetailCamera(id) {
   $('detail-rec').hidden=!cam.recording;
   $('detail-prev').disabled=detailCams.length<2;$('detail-next').disabled=detailCams.length<2;
   const snapshot=$('detail-snapshot');
+  stopPreview();
   if(cam.online===false){
     // staccata: avviso chiaro, senza richieste di live e istantanee destinate a fallire
     if(detailPlayer){detailPlayer.stop();detailPlayer=null}
@@ -350,7 +388,6 @@ function loadDetailCamera(id) {
     return;
   }
   snapshot.hidden=false;
-  snapshot.src=apiUrl('api/snapshot/'+encodeURIComponent(id)+'?t='+Date.now());
   detailStatus('Collegamento al video…');
   startDetailStream(id,true);
   $('detail-ptz').hidden=true;$('detail-ptz-toggle').setAttribute('aria-pressed','false');
@@ -448,6 +485,7 @@ function openCameraDetail(id) {
 }
 function closeCameraDetail(resume=true) {
   if(!detailCamId)return;
+  stopPreview();
   clearTimeout(detailRetryTimer);
   const oldId=detailCamId;
   if(document.fullscreenElement=== $('camera-detail'))document.exitFullscreen().catch(()=>{});
@@ -1050,7 +1088,7 @@ $('detail-fullscreen').addEventListener('click',async()=>{
   catch{toast('Schermo intero non disponibile in questo browser')}
 });
 document.addEventListener('fullscreenchange',()=>{$('detail-fullscreen').textContent=document.fullscreenElement?'⛶ Esci da schermo intero':'⛶ Schermo intero'});
-$('detail-video').addEventListener('playing',()=>{if(detailCamId){$('detail-video').style.opacity='1';detailStatus('')}});
+$('detail-video').addEventListener('playing',()=>{if(detailCamId && $('detail-video').readyState>=2){stopPreview();$('detail-video').style.opacity='1';detailStatus('')}});
 $('detail-stage').addEventListener('click',()=>{if(detailCamId)$('detail-video').play().catch(()=>detailStatus('Riproduzione non disponibile'))});
 $('detail-stage').style.touchAction='none';
 $('detail-stage').addEventListener('pointerdown',event=>{
