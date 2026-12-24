@@ -295,9 +295,19 @@ def listening_stream(request: web.Request, cid: str, video: str) -> str:
     return "listen_" + video + "_" + audio
 
 
+def paused_for_speaker(v,cid):
+    return getattr(v,"speaker_pause",{}).get(cid,0)>time.monotonic()
+
+
+def check_video_allowed(v,cid):
+    if paused_for_speaker(v,cid):
+        raise web.HTTPServiceUnavailable(text="Verifica audio in corso", headers={"Retry-After":"2"})
+
+
 async def relay_live(request: web.Request) -> web.WebSocketResponse:
     cid = cid_of(request) if "cid" in request.match_info else request.query.get("src", "")
     v = vision(request)
+    check_video_allowed(v,cid)
     if cid not in v.config["cameras"] or cid not in v.sources:
         raise web.HTTPNotFound(text="Stream non configurato")
     if not v.relay or v.relay.returncode is not None:
@@ -375,7 +385,7 @@ async def relay_live(request: web.Request) -> web.WebSocketResponse:
         # The browser/app will reconnect this one tile; all other clients stay untouched.
         while True:
             await asyncio.sleep(2)
-            if time.monotonic() - last_upstream_data > 12:
+            if paused_for_speaker(v,cid) or time.monotonic() - last_upstream_data > 12:
                 return
 
     # The init segment carries the size announced by the camera; EZVIZ cameras can
@@ -500,6 +510,7 @@ async def hls(request: web.Request) -> web.Response:
         upstream_path = "/api/hls/" + asset + "?" + urlencode(query)
     else:
         cid = request.query.get("src", "")
+        check_video_allowed(v,cid)
         if cid not in v.sources:
             raise web.HTTPNotFound(text="Telecamera non trovata")
         quality = request.query.get("quality", "main")
@@ -603,7 +614,7 @@ class TileRelay:
         failed_low = None
         retry_at = 0
         try:
-            while self.clients and self.cid in self.v.sources:
+            while self.clients and self.cid in self.v.sources and not paused_for_speaker(self.v,self.cid):
                 preferred = self.source()
                 stream = self.cid if preferred == failed_low and time.monotonic() < retry_at else preferred
                 try:
@@ -630,7 +641,7 @@ class TileRelay:
         )
         try:
             buf = bytearray()
-            while self.source() == preferred and (deadline is None or time.monotonic() < deadline):
+            while self.source() == preferred and not paused_for_speaker(self.v,self.cid) and (deadline is None or time.monotonic() < deadline):
                 chunk = await asyncio.wait_for(proc.stdout.read(65536), 9)
                 if not chunk:
                     raise EOFError
@@ -661,6 +672,7 @@ class TileRelay:
 async def nvr_mjpeg(request: web.Request) -> web.StreamResponse:
     v = vision(request)
     cid = request.query.get("cam", "")
+    check_video_allowed(v,cid)
     if cid not in v.sources:
         raise web.HTTPNotFound(text="Telecamera non trovata")
     height = request.query.get("h", "")

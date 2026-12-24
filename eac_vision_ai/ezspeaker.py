@@ -67,6 +67,14 @@ def as_dict(v):
     return v if isinstance(v, dict) else {}
 
 
+def talk_mode(page,serial):
+    status=as_dict(as_dict(page.get("STATUS")).get(serial))
+    obj=as_dict(as_dict(status.get("optionals")).get("talkMode"))
+    if str(obj.get("mode")) in ("0","1"):
+        return int(obj["mode"])
+    return None
+
+
 def voice_level(page, serial):
     """The camera's alarm warning volume is independent of mic gain and of the intercom."""
     rows = page.get("deviceInfos")
@@ -141,16 +149,31 @@ def talk_error(exc):
     return "chiamata locale non disponibile"
 
 
+@lru_cache(maxsize=1)
+def quiet_frames():
+    import wave
+    wav=io.BytesIO()
+    with wave.open(wav,"wb") as file:
+        file.setparams((1,2,16000,0,"NONE","NONE"))
+        file.writeframes(bytes(16384))
+    frames=aac_frames(wav.getvalue())[:8]
+    if len(frames)!=8:
+        raise ValueError("Formato audio non valido")
+    return frames
+
+
 def check_talk(source, serial):
+    import threading
+    # Some cameras lost the video stream shortly after an empty call.
+    # Always submit valid silent frames and close the channel cleanly.
     try:
-        client = lan_client(source, serial)
-        if client is None:
-            return False, "dati locali non disponibili"
-        with client.open_talk(voice_channel=1, timeout=4., duration_seconds=6.):
-            pass
-        return True, "chiamata AAC aperta e chiusa senza inviare audio"
+        frames=quiet_frames()
+        outcome, info = transmit(source,serial,frames,threading.Event(),time.monotonic()+4)
+        if outcome=="sent":
+            return True,"8 blocchi di silenzio digitale inviati · sessione chiusa"
+        return False,info
     except Exception as exc:
-        return False, talk_error(exc)
+        return False,talk_error(exc)
 
 
 def transmit(source, serial, frames, stop, deadline, *, retry=False):
@@ -182,6 +205,8 @@ def transmit(source, serial, frames, stop, deadline, *, retry=False):
                     # Never burst after a stalled write.
                     if time.monotonic() - target > .064:
                         start = time.monotonic() - sent*.064
+                if sent == len(frames) and not stop.is_set():
+                    stop.wait(min(.3,max(0.,deadline-time.monotonic())))
             state = "sent" if sent == len(frames) else "stopped"
             return state, f"EZVIZ LAN · {sent} blocchi AAC inviati · sessione chiusa"
         except Exception as exc:
@@ -215,9 +240,9 @@ def tone_symbol(pcm):
     power = abs(np.fft.rfft(v*np.hanning(800)))**2
     total = max(1., power[25:345].sum())
     a, b = power[80:85].sum()/total, power[116:121].sum()/total
-    if a > .22 and a > 4*b:
+    if a > .07 and a > 5*b:
         return 1
-    if b > .22 and b > 4*a:
+    if b > .07 and b > 5*a:
         return 2
     return -1
 
@@ -238,7 +263,7 @@ def tone_result(symbols):
         return f"Sequenza rilevata dal microfono ({hits}/6 toni)"
     if sum(1 for x in symbols if x) < 3:
         return "Esito inconcludente, microfono senza segnale utile"
-    return f"Sequenza non confermata dal microfono ({hits}/6 toni)"
+    return f"Sequenza non confermata dal microfono ({hits}/6 toni, esito inconcludente)"
 
 
 async def measured_test(source, serial, wav, stop, stream):

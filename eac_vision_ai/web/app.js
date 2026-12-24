@@ -703,7 +703,7 @@ $('lan-check').addEventListener('click',async ()=>{
   if(!cam||$('speaker-test').disabled)return;
   resetSpeakerChoice();
   $('lan-check').disabled=true;
-  $('lan-check-info').textContent='Controllo della chiamata senza inviare audio…';
+  $('lan-check-info').textContent='Verifica della chiamata con silenzio digitale…';
   try{
     const d=await request(camApi('speaker-lan',cam.id,'check=voice'),{method:'POST',headers:{'X-EAC-Control':'speaker-lan'}});
     if(cam!==selectedCam)return;
@@ -755,6 +755,7 @@ $('speaker-check').addEventListener('click',async ()=>{
     const why={access:'accesso rifiutato',timeout:'tempo scaduto',busy:'occupato',describe:'descrizione RTSP rifiutata',
       missing:'sorgente mancante',no_output:'uscita non offerta dalla camera',unavailable:'collegamento non disponibile'};
     (d.channels||[]).forEach((k,i)=>{if(why[k])items.push((i?'Secondario, ':'Principale, ')+why[k])});
+    if(d.cloud?.mode!=null)items.push(d.cloud.mode===0?'Interfono':'Chiamata vocale');
     if(d.cloud?.voice!=null)items.push('Avviso EZVIZ '+d.cloud.voice+' su 100');
     if(d.cloud?.talk!=null)items.push('Voce EZVIZ '+d.cloud.talk+' su 100');
     if(d.cloud?.state==='unavailable')items.push('Lettura cloud non riuscita');
@@ -783,7 +784,7 @@ $('lan-pause').addEventListener('click',()=>{
   if(!selectedCam)return;
   resetSpeakerChoice();
   $('lan-pause-no').hidden=$('lan-pause-yes').hidden=false;
-  $('lan-check-info').textContent='Sospendere registrazione e AI su '+selectedCam.name+' per circa 10–20 secondi? La verifica non emette suoni.';
+  $('lan-check-info').textContent='Sospendere diretta, registrazione e AI su '+selectedCam.name+' per circa 10–20 secondi? La verifica non emette suoni.';
   $('lan-pause-no').focus();
 });
 $('lan-pause-no').addEventListener('click',()=>{

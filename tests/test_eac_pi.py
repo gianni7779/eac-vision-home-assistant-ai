@@ -732,13 +732,23 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(c._reason("rtsp://user:pass@camera"),"unavailable")
         self.assertNotIn("secret",ez.talk_error(ValueError("secret")))
         self.assertIn("AAC",ez.talk_error(ValueError("Camera does not report the supported 16 kHz/32 kbps AAC format")))
-        with patch.object(ez,"lan_client") as build:
+        with patch.object(ez,"lan_client") as build, patch.object(ez,"quiet_frames",return_value=[b"silent"]*8):
             client=build.return_value
             self.assertTrue(ez.check_talk("","")[0])
             chan=client.open_talk.return_value
             chan.__exit__.assert_called_once()
-            chan.__enter__.return_value.send_audio.assert_not_called()
+            self.assertEqual(chan.__enter__.return_value.send_audio.call_count,8)
             chan.__enter__.return_value.receive_audio.assert_not_called()
+
+    def test_isolation_never_gates_another_camera_or_persists(self):
+        v=self.vision
+        v.speaker_pause[self.cid]=time.monotonic()+2
+        with self.assertRaises(web.HTTPServiceUnavailable):
+            server.check_video_allowed(v,self.cid)
+        server.check_video_allowed(v,"other")
+        v.speaker_pause[self.cid]=time.monotonic()-1
+        server.check_video_allowed(v,self.cid)
+        self.assertNotIn("speaker_pause", v.config)
 
     def test_isolated_volume_sources(self):
         import ezspeaker as ez

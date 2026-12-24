@@ -1,3 +1,7 @@
+## 0.2.63
+
+La verifica locale usa una breve sequenza AAC di silenzio digitale per evitare sessioni vocali vuote. La pausa diagnostica manuale chiude anche i lettori della sola telecamera scelta e scade da sola. Se una chiamata viene rifiutata, il pannello segnala la fase del rifiuto. Il controllo della voce non viene eseguito automaticamente.
+
 ## 0.2.62
 
 Parla e il suono di supporto alle sirene usano la voce locale EZVIZ sulle telecamere associate. Le chiamate sono indipendenti, con priorità all'allarme e chiusura del canale a fine utilizzo. Se una camera rifiuta l'apertura si può usare il ritorno ONVIF prima di inviare audio. Nessuna ripetizione del messaggio dopo un invio anche parziale. Le anteprime non aprono la voce.

@@ -767,7 +767,8 @@ class Controls:
                 page, speaker = await asyncio.gather(
                     fetch("/v3/userdevices/v1/resources/" + serial, {"filter":"STATUS,FEATURE,PRODUCTS_INFO"}),
                     fetch("/v3/iot-feature/feature/" + serial + "/Video/1/SoundSetting/VolumeCfgList"))
-                levels = {"voice": ezspeaker.voice_level(page, serial), "talk": ezspeaker.talk_level(speaker)}
+                levels = {"voice": ezspeaker.voice_level(page, serial), "talk": ezspeaker.talk_level(speaker),
+                          "mode":ezspeaker.talk_mode(page,serial)}
                 if not page and not speaker:
                     return {"state":"unavailable"}
                 return {k:v for k,v in levels.items() if v is not None} or {"state":"unsupported"}
@@ -800,6 +801,7 @@ class Controls:
         stop = self.audio_test[cid] = threading.Event()
         end = self.v.speaker_pause[cid] = time.monotonic()+14
         try:
+            active=[]
             while time.monotonic() < end-4:
                 if stop.is_set() or self.v.states.get("input_boolean.eac_vision_solo_zone_ai",{}).get("state")!="off":
                     return "Verifica annullata"
@@ -809,8 +811,10 @@ class Controls:
                             break
                         data=await r.json(content_type=None)
                     names=[cid,"ai_"+cid,"speaker_"+cid,"speaker_sub_"+cid]
-                    if not any((data.get(n) or {}).get("consumers") or any(p.get("medias")
-                             for p in (data.get(n) or {}).get("producers") or []) for n in names):
+                    active=[label for n,label in zip(names,("principale","secondario","voce","voce secondaria"))
+                            if (data.get(n) or {}).get("consumers") or any(p.get("medias")
+                                for p in (data.get(n) or {}).get("producers") or [])]
+                    if not active:
                         await asyncio.sleep(1)
                         if stop.is_set():
                             return "Verifica annullata"
@@ -818,7 +822,7 @@ class Controls:
                             ready,reason=await asyncio.to_thread(ezspeaker.check_talk,*self.local_voice(cid))
                         return "Senza flussi EAC · "+reason
                 await asyncio.sleep(.35)
-            return "Verifica inconcludente, un flusso è ancora attivo"
+            return "Verifica inconcludente, flussi attivi · "+(", ".join(active) or "registratore o AI")
         except Exception:
             return "Verifica locale non conclusa"
         finally:
@@ -1067,18 +1071,24 @@ class Controls:
             if link:
                 gate = self.alarm_aac[cid] = threading.Event()
                 self.tone_status[cid] = "Apertura voce locale EZVIZ"
+                attempted = False
                 try:
                     async with self.prepare_alarm:
                         frames = await asyncio.to_thread(ezspeaker.alarm_frames, seconds)
                     async with self.audio_lock.setdefault(cid, asyncio.Lock()):
                         if stop.is_set() or gate.is_set():
                             return False
+                        attempted = True
                         outcome, local_reason = await asyncio.to_thread(ezspeaker.transmit, *link,
                                 frames, gate, deadline, retry=True)
                     if outcome != "unopened":
                         self.tone_status[cid] = local_reason
                         return outcome in ("sent","stopped")
-                except (ImportError, OSError, ValueError):
+                except Exception:
+                    # Only fall back on encoder failure, never after an uncertain write.
+                    if attempted:
+                        self.tone_status[cid] = "Invio locale interrotto. Nessuna ripetizione."
+                        return False
                     local_reason = "Formato locale non disponibile"
                 finally:
                     gate.set()
