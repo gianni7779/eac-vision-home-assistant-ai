@@ -646,6 +646,25 @@ function resetSpeakerChoice(){
   speakerTarget=null;
   $('speaker-cancel').hidden=$('speaker-confirm').hidden=true;
 }
+$('speaker-check').addEventListener('click',async ()=>{
+  const cam=selectedCam;
+  if(!cam||$('speaker-test').disabled)return;
+  resetSpeakerChoice();
+  $('speaker-check').disabled=true;
+  $('speaker-info').textContent='Lettura del canale e del volume, senza riprodurre suoni…';
+  try{
+    const d=await request(camApi('speaker-check',cam.id),{method:'POST',headers:{'X-EAC-Control':'speaker-check'}});
+    if(selectedCam!==cam)return;
+    $('speaker-test').hidden=!d.codec;
+    const items=[d.codec?(d.separate?'Canale separato ':'Canale ')+d.codec.toUpperCase():'Canale di ritorno assente'];
+    if(d.alarm.volume!=null)items.push('Volume allarme EZVIZ '+d.alarm.volume);
+    else items.push('Volume allarme non comunicato da EZVIZ');
+    if(d.alarm.duration!=null)items.push('Durata EZVIZ '+d.alarm.duration+' s');
+    $('speaker-info').textContent=items.join(' · ');
+    if(d.codec&&$('speaker-result').textContent.startsWith('Canale Parla non rilevato'))$('speaker-result').textContent='';
+  }catch(e){if(selectedCam===cam)$('speaker-info').textContent=e.message}
+  finally{$('speaker-check').disabled=false}
+});
 $('speaker-test').addEventListener('click',()=>{
   if(!selectedCam)return;
   speakerTarget=selectedCam;
@@ -661,14 +680,14 @@ $('speaker-confirm').addEventListener('click',async ()=>{
   $('speaker-test').disabled=true;
   $('speaker-result').textContent='Invio della prova sonora…';
   try{
-    await request(camApi('speaker-test',cam.id),{method:'POST',headers:{'X-EAC-Control':'speaker-test'}});
-    if(selectedCam===cam)$('speaker-result').textContent='Prova terminata. Audio e arresto inviati. Verifica il suono sul posto.';
+    const result=await request(camApi('speaker-test',cam.id),{method:'POST',headers:{'X-EAC-Control':'speaker-test'}});
+    if(selectedCam===cam)$('speaker-result').textContent='Prova terminata. '+(result.status||'Comando inviato')+'. Verifica il suono sul posto.';
   }catch(e){if(selectedCam===cam)$('speaker-result').textContent=e.message}
   finally{$('speaker-test').disabled=false}
 });
 function openCamera(cam) {
   resetSpeakerChoice();
-  $('speaker-test').hidden=true;$('speaker-result').textContent='';
+  $('speaker-test').hidden=true;$('speaker-result').textContent='';$('speaker-info').textContent='';
   selectedCam=cam;$('dialog-title').textContent=cam.name;$('dialog-entity').textContent=cam.entity_id;
   $('cam-name').value=cam.name;$('cam-mode').value=cam.mode;
   $('cam-selected').checked=cam.selected;
@@ -684,7 +703,7 @@ async function loadEzvizChoice(cam){
     if(selectedCam!==cam)return;
     const c=d.cameras[cam.id]||{};sel.value=c.choice||'';
     $('speaker-test').hidden=!c.talk;
-    $('speaker-result').textContent=c.speaker||(c.talk?'Altoparlante disponibile tramite Parla.':'Canale Parla non rilevato. Il comando EZVIZ potrebbe attivare solo le luci.');
+    $('speaker-result').textContent=c.speaker||(c.talk?'Canale Parla rilevato. Suono da verificare sul posto.':'Canale Parla non rilevato. Premi Verifica per controllarlo senza emettere suoni.');
     const dev=d.devices.find(x=>x.id===c.device);
     const parts=[c.siren&&'sirena',c.light&&'faretto',c.ptz&&'PTZ',c.talk&&'parla'].filter(Boolean);
     hint.textContent=!d.devices.length?'Nessun account EZVIZ in Home Assistant: aggiungi l’integrazione EZVIZ per sirena, faretto e PTZ nelle app.':

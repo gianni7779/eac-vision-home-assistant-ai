@@ -388,12 +388,17 @@ class Vision:
 
     def relay_config(self) -> str:
         lines = ['api:', '  listen: "127.0.0.1:11984"', 'rtsp:', '  listen: "127.0.0.1:18554"',
-                 'webrtc:', '  listen: ""', 'srtp:', '  listen: ""', 'log:', '  level: warn', 'streams:']
+                 'webrtc:', '  listen: ""', 'srtp:', '  listen: ""', 'log:', '  level: warn', 'ffmpeg:',
+                 '  eac_pcmu: "-af aresample=8000,asetnsamples=n=160:p=1 -c:a pcm_mulaw -ar:a 8000 -ac:a 1"',
+                 'streams:']
         for cid, cam in self.configured():
-            lines.append("  " + cid + ": " + json.dumps(self.sources[cid]))
-            # A separate, lazy ONVIF session for a busy or missing backchannel.
-            if self.sources[cid].startswith("onvif://"):
-                lines.append("  speaker_" + cid + ": " + json.dumps(self.sources[cid] + "#backchannel=1"))
+            source = self.sources[cid]
+            # Adding a talk track to an active RTSP producer reconnects the
+            # recorder. Keep both viewing profiles receive-only on ONVIF.
+            if source.startswith("onvif://"):
+                lines.append("  speaker_" + cid + ": " + json.dumps(source + "#backchannel=1#timeout=70"))
+                source += "#backchannel=0"
+            lines.append("  " + cid + ": " + json.dumps(source))
             # Aliases are lazy: grid, AI and recorder never start an audio encoder.
             # Read only from the local relay. Pass native AAC through if available.
             for video in (cid, "ai_" + cid):

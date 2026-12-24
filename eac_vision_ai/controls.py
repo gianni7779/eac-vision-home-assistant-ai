@@ -70,6 +70,34 @@ def alarm_wave(seconds: int) -> bytes:
     return data.getvalue()
 
 
+def speaker_source(path: str, codec: str) -> str:
+    # Preset defined in relay_config. Keep the 8 kHz RTP payload at 20 ms
+    # regardless of the incoming voice file's format and sample rate.
+    return "ffmpeg:" + path + "#input=file#audio=" + ("eac_pcmu" if codec == "pcmu" else codec)
+
+
+def whistle_fields(value, depth=0) -> dict:
+    """Extract only the numeric, channel-specific values, never the cloud response."""
+    if depth > 5:
+        return {}
+    if isinstance(value, dict):
+        if str(value.get("channel", 1)) not in ("0", "1"):
+            return {}
+        fields = {}
+        for key in ("volume", "duration", "status"):
+            if re.fullmatch(r"[0-9]{1,4}", str(value.get(key, ""))):
+                fields[key] = int(value[key])
+        if "volume" in fields or ("duration" in fields and "status" in fields):
+            return fields
+        value = [item for k, item in value.items() if k != "meta"]
+    if isinstance(value, list):
+        for item in value[:32]:
+            fields = whistle_fields(item, depth+1)
+            if fields:
+                return fields
+    return {}
+
+
 class SpeakerRejected(Exception):
     """The relay explicitly rejected the stream before accepting audio."""
 
@@ -94,6 +122,7 @@ class Controls:
         self.probing: dict[str, asyncio.Lock] = {}
         self.tones: dict[str, tuple[asyncio.Event, asyncio.Task]] = {}
         self.tone_status: dict[str, str] = {}
+        self.whistle_cache: dict[str, tuple[float, dict]] = {}
         self.speaker_stop_at = -10.0
         self._talk_cache: dict[str, tuple[float, str]] = {}
         self._cloud: tuple[float, dict | None] = (0.0, None)
@@ -549,6 +578,37 @@ class Controls:
             pass
 
     # ------------------------------------------------------------------ parla (audio verso la telecamera)
+    async def whistle_info(self, cid: str) -> dict:
+        """Explicit read-only check, independent of PTZ and the alarm path."""
+        serial = self.ezviz_serial_for(cid)
+        if not serial or not self.ezviz_cloud():
+            return {}
+        last, result = self.whistle_cache.get(serial, (-600., {}))
+        if time.monotonic() - last < 60:
+            return result
+        self.whistle_cache[serial] = time.monotonic(), {}
+        try:
+            _, base = self._cloud_base()
+            if not base.startswith("https://"):
+                return {}
+            async with asyncio.timeout(9):
+                session = await self.cloud_session()
+                for scope in ("Device", "Channel"):
+                    url = base + "/v3/devices/" + quote(serial, safe="") + "/alarm/getWhistleStatusBy" + scope
+                    async with self.v.session.get(url, headers=dict(EZ_HEADERS, sessionId=session),
+                            allow_redirects=False, timeout=aiohttp.ClientTimeout(total=3)) as r:
+                        if r.status != 200:
+                            continue
+                        body = await r.json(content_type=None)
+                    if isinstance(body, dict) and str((body.get("meta") or {}).get("code", "")) in ("0", "200"):
+                        fields = whistle_fields(body)
+                        if fields:
+                            self.whistle_cache[serial] = time.monotonic(), fields
+                            return fields
+        except (ValueError, AttributeError, RuntimeError, TimeoutError, aiohttp.ClientError):
+            pass
+        return {}
+
     def talk_codec(self, cid: str) -> str:
         hit = self._talk_cache.get(cid)
         return hit[1] if hit else ""
@@ -558,28 +618,28 @@ class Controls:
         hit = self._talk_cache.get(cid)
         if hit and time.monotonic() - hit[0] < 120:
             return hit[1]
-        low = getattr(getattr(self.v, "ai", None), "low_streams", {}).get(cid)
-        for dest in (cid, low):
-            if not dest:
-                continue
-            codec = await self._speaker_codec(dest)
-            if codec:
-                self.talk_dest[cid] = dest
-                self._talk_cache[cid] = (time.monotonic(), codec)
-                return codec
-        # Do not let a busy live profile hide a capable speaker. Probe only
-        # on demand, with no audio sent and no ongoing third camera connection.
-        if getattr(self.v, "sources", {}).get(cid, "").startswith("onvif://"):
+        onvif = getattr(self.v, "sources", {}).get(cid, "").startswith("onvif://")
+        if onvif:
+            # Never attach a sender to the recorder or the AI stream.
             async with self.probing.setdefault(cid, asyncio.Lock()):
                 now = time.monotonic()
                 last, codec = self.extra_probe.get(cid, (-3600., ""))
-                if now - last > (1800 if codec else 600):
+                if now - last > (1800 if codec else 60):
                     codec = await self._speaker_codec("speaker_" + cid)
                     self.extra_probe[cid] = (time.monotonic(), codec)
                 if codec:
                     self.talk_dest[cid] = "speaker_" + cid
                     self._talk_cache[cid] = (time.monotonic(), codec)
                     return codec
+        else:
+            low = getattr(getattr(self.v, "ai", None), "low_streams", {}).get(cid)
+            for dest in (cid, low):
+                if dest:
+                    codec = await self._speaker_codec(dest)
+                    if codec:
+                        self.talk_dest[cid] = dest
+                        self._talk_cache[cid] = (time.monotonic(), codec)
+                        return codec
         self._talk_cache[cid] = (time.monotonic() - 90, "")
         return ""
 
@@ -596,9 +656,10 @@ class Controls:
                 for media in prod.get("medias") or []:
                     m = str(media).lower()
                     if m.startswith("audio") and "sendonly" in m:
-                        codec = ("pcmu" if "pcmu" in m else "opus" if "opus" in m else
-                                 "aac" if ("mpeg4-generic" in m or "aac" in m) else "pcma")
-                        break
+                        codec = ("pcmu" if "pcmu" in m else "pcma" if "pcma" in m else
+                                 "opus" if "opus" in m else "aac" if "mpeg4-generic" in m or "aac" in m else "")
+                        if codec:
+                            break
                 if codec:
                     break
         except Exception:
@@ -645,6 +706,20 @@ class Controls:
                 reason = "Canale di ritorno occupato" if "can't find consumer" in (await r.text()) else "Comando audio rifiutato"
                 raise SpeakerRejected(reason + " (HTTP " + str(r.status) + ")")
 
+    async def _speaker_packets(self, dest: str) -> int:
+        # Count only senders on the dedicated RTSP session, not incoming
+        # microphone bytes, the ffmpeg source or earlier live clients.
+        try:
+            async with asyncio.timeout(.65), self.v.session.get(self.go_api + "/api/streams",
+                    params={"src": dest}) as r:
+                body = await r.json(content_type=None) if r.status == 200 else {}
+            return sum(int(sender.get("packets", 0))
+                       for con in body.get("consumers") or [] if con.get("format_name") == "rtsp"
+                       for sender in con.get("senders") or []
+                       if (sender.get("codec") or {}).get("codec_type") == "audio" and sender.get("bytes", 0))
+        except (TimeoutError, aiohttp.ClientError, AttributeError, TypeError, ValueError):
+            return 0
+
     async def _play_tone(self, cid, seconds, stop):
         path = None
         dest = None
@@ -662,20 +737,30 @@ class Controls:
                 f.write(alarm_wave(seconds))
             dest = self.talk_dest.get(cid, cid)
             self.tone_status[cid] = "Invio all’altoparlante"
-            src = "ffmpeg:" + path + "#input=file#audio=" + codec
-            try:
-                await self._speaker_command(dest, src)
-            except SpeakerRejected:
-                # A timed-out request might already be playing: only retry an
-                # explicit rejection, once, on a fresh isolated session.
-                if (stop.is_set() or dest.startswith("speaker_")
-                        or not getattr(self.v, "sources", {}).get(cid, "").startswith("onvif://")):
-                    raise
-                dest = "speaker_" + cid
-                await self._speaker_command(dest, src)
+            src = speaker_source(path, codec)
+            await self._speaker_command(dest, src)
             ok = True
             if seconds == 3:
                 deadline = time.monotonic() + 3
+            if dest.startswith("speaker_"):
+                for delay in (.7, .85, .55):
+                    if stop.is_set() or time.monotonic() >= deadline:
+                        break
+                    try:
+                        await asyncio.wait_for(stop.wait(), min(delay, max(0., deadline-time.monotonic())))
+                        break
+                    except asyncio.TimeoutError:
+                        pass
+                    if stop.is_set():
+                        break
+                    packets = await self._speaker_packets(dest)
+                    if packets >= 4:
+                        self.tone_status[cid] = f"{codec.upper()} · {packets} pacchetti nel canale di uscita"
+                        break
+                else:
+                    ok = False
+                    self.tone_status[cid] = "Comando accettato, nessun invio audio verificabile"
+            # Do not cut short a real alarm if telemetry alone is unavailable.
             try:
                 await asyncio.wait_for(stop.wait(), max(0., deadline - time.monotonic()))
             except asyncio.TimeoutError:
@@ -694,7 +779,10 @@ class Controls:
                 try:
                     await self._speaker_command(dest, "")
                     if ok:
-                        self.tone_status[cid] = "Audio inviato · arresto inviato"
+                        info = self.tone_status.get(cid, "")
+                        if "pacchetti" not in info:
+                            info = "Comando accettato, audio non verificato"
+                        self.tone_status[cid] = info + " · stop richiesto"
                 except Exception:
                     self.tone_status[cid] = "Arresto audio non confermato"
                     ok = False
@@ -731,7 +819,7 @@ class Controls:
                     fh.write(chunk)
             if size < 200:
                 raise web.HTTPBadRequest(text="Messaggio vocale vuoto")
-            src = "ffmpeg:" + path + "#input=file#audio=" + codec
+            src = speaker_source(path, codec)
             assert self.v.session
             if cid in self.tones:
                 raise web.HTTPConflict(text="Ferma la sirena prima di parlare")
@@ -936,6 +1024,19 @@ def add_routes(app: web.Application, controls_of, cid_of, prefix: str = "/eacnvr
     async def diag(request):
         return web.json_response(await diagnostics(controls_of(request)))
 
+    async def speaker_check(request):
+        if request.headers.get("X-EAC-Control") != "speaker-check":
+            raise web.HTTPForbidden(text="Usa il pulsante di verifica")
+        cid = cid_of(request)
+        c = controls_of(request)
+        if cid in c.tones:
+            raise web.HTTPConflict(text="Attendi la fine dell’allarme")
+        if not c.talk_codec(cid):
+            c._talk_cache.pop(cid, None)
+        codec = await c.probe_talk(cid)
+        return web.json_response({"codec": codec, "separate": c.talk_dest.get(cid) == "speaker_" + cid,
+                                  "alarm": await c.whistle_info(cid)})
+
     async def speaker_test(request):
         if request.headers.get("X-EAC-Control") != "speaker-test":
             raise web.HTTPForbidden(text="Usa il pulsante di prova altoparlante")
@@ -948,9 +1049,10 @@ def add_routes(app: web.Application, controls_of, cid_of, prefix: str = "/eacnvr
             raise web.HTTPConflict(text="Sirena già attiva")
         if not await asyncio.shield(task):
             raise web.HTTPBadGateway(text=c.tone_status.get(cid, "Prova non riuscita"))
-        return web.json_response({"ok": True})
+        return web.json_response({"ok": True, "status": c.tone_status.get(cid, "")})
 
     if prefix != "/eacnvr":
+        app.router.add_post(prefix + "/speaker-check", speaker_check)
         app.router.add_post(prefix + "/speaker-test", speaker_test)
         app.router.add_get(prefix + "/diag", diag)
     elif os.environ.get("SUPERVISOR_TOKEN"):

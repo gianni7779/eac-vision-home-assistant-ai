@@ -1,3 +1,7 @@
+## 0.2.57
+
+Parla e sirena usano una sessione ONVIF separata dalla diretta e dalla registrazione. Audio PCMU in pacchetti da 20 ms. La prova controlla il contatore dei pacchetti in uscita. In Configura puoi verificare il canale senza emettere suoni e leggere il volume dell’allarme se EZVIZ lo comunica.
+
 ## 0.2.56
 
 Canale ONVIF separato su richiesta quando Parla non compare sul live. Nuovo tentativo una sola volta se il dispositivo rifiuta esplicitamente l’invio. La prova sonora ha una conferma interna e indica eventuali errori.

@@ -574,29 +574,80 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(c.tones)
         self.assertEqual(sorted(sent), sorted((n, on) for n in names for on in (True,False)))
 
-    async def test_speaker_fresh_connection_after_explicit_refusal_only(self):
+    async def test_no_speaker_on_live_profiles(self):
+        cid = self.cid
+        relay = self.vision.relay_config()
+        self.assertIn(self.vision.sources[cid] + "#backchannel=0", relay)
+        self.assertIn("speaker_" + cid + ":", relay)
+        self.assertIn("#backchannel=1#timeout=70", relay)
+        self.assertIn("asetnsamples=n=160", relay)
+        self.assertTrue(server.controls.speaker_source("test.wav", "pcmu").endswith("#audio=eac_pcmu"))
+        c = self.vision.controls
+        seen = []
+        async def probe(dest):
+            seen.append(dest)
+            return "pcmu"
+        c._speaker_codec = probe
+        self.assertEqual(await c.probe_talk(cid), "pcmu")
+        self.assertEqual(seen, ["speaker_" + cid])
+        self.assertEqual(c.talk_dest[cid], "speaker_" + cid)
+
+    async def test_speaker_refusal_and_timeout_never_replay(self):
         c = self.vision.controls
         cid = self.cid
+        dest = "speaker_" + cid
+        c.talk_dest[cid] = dest
+        for error in (server.controls.SpeakerRejected("busy"), TimeoutError()):
+            sends = []
+            async def send(target, src):
+                sends.append((target, bool(src)))
+                if src:
+                    raise error
+            c._speaker_command = send
+            c._talk_cache[cid] = (time.monotonic(), "pcma")
+            self.assertFalse(await c.start_tone(cid, 3))
+            self.assertEqual(sends, [(dest, True), (dest, False)])
+
+    async def test_packet_confirmation_requires_outgoing_audio(self):
+        c = self.vision.controls
+        cid = self.cid
+        c.talk_dest[cid] = "speaker_" + cid
+        c._talk_cache[cid] = (time.monotonic(), "pcmu")
         sends = []
-        self.assertIn("speaker_" + cid + ":", self.vision.relay_config())
-        async def send(dest, src):
-            sends.append((dest, bool(src)))
-            if dest == cid and src:
-                raise server.controls.SpeakerRejected("busy")
-            if src:
-                c.stop_tones(cid)
+        async def send(target, src):
+            sends.append(bool(src))
         c._speaker_command = send
-        c._talk_cache[cid] = (time.monotonic(), "pcma")
-        self.assertTrue(await c.start_tone(cid, 3))
-        self.assertEqual(sends, [(cid, True), ("speaker_"+cid, True), ("speaker_"+cid, False)])
-        sends.clear()
-        async def timeout(dest, src):
-            sends.append((dest, bool(src)))
-            if src:
-                raise TimeoutError
-        c._speaker_command = timeout
+        async def none(_):
+            return 0
+        c._speaker_packets = none
         self.assertFalse(await c.start_tone(cid, 3))
-        self.assertEqual(sends, [(cid, True), (cid, False)])
+        self.assertIn("nessun invio", c.tone_status[cid])
+        async def sent(_):
+            c.stop_tones(cid)
+            return 34
+        c._speaker_packets = sent
+        self.assertTrue(await c.start_tone(cid, 3))
+        self.assertIn("34 pacchetti", c.tone_status[cid])
+        self.assertEqual(sends,[True,False,True,False])
+
+    async def test_speaker_check_no_audio_and_no_raw_cloud_fields(self):
+        c = self.vision.controls
+        body = {"meta":{"status":1},"channelWhistleList":[{"channel":2,"volume":100},
+                {"channel":1,"deviceSerial":"secret","volume":"0","duration":60,"extra":"private"}]}
+        filtered = server.controls.whistle_fields(body)
+        self.assertEqual(filtered,{"volume":0,"duration":60})
+        self.assertFalse(server.controls.whistle_fields({"volume":"private"}))
+        async def info(_):
+            return filtered
+        c.whistle_info = info
+        c._talk_cache[self.cid] = (time.monotonic(), "pcmu")
+        c.talk_dest[self.cid] = "speaker_" + self.cid
+        url = "/api/cam/speaker-check?cam=" + self.cid
+        self.assertEqual((await self.ingress.post(url)).status,403)
+        result = await self.ingress.post(url,headers={"X-EAC-Control":"speaker-check"})
+        self.assertEqual(await result.json(), {"codec":"pcmu","separate":True,"alarm":filtered})
+        self.assertFalse(c.tones)
+        self.assertFalse(c._talk)
 
     async def test_speaker_probe_never_sends_audio_and_is_cached(self):
         c = self.vision.controls
@@ -615,6 +666,7 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_return_audio_secondary_profile_and_no_talk(self):
         c = self.vision.controls
+        self.vision.sources[self.cid] = "rtsp://example.invalid"
         self.vision.ai = SimpleNamespace(low_streams={self.cid:"ai_" + self.cid})
         async def check(src):
             return "pcma" if src.startswith("ai_") else ""

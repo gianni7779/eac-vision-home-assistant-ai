@@ -797,7 +797,7 @@ class VisionAI:
             return
         for candidate in candidates[:4]:
             async with self.vision.session.put(core.GO_API + "/api/streams",
-                    params={"name": name, "src": candidate}, timeout=timeout) as response:
+                    params={"name": name, "src": candidate + "#backchannel=0"}, timeout=timeout) as response:
                 if response.status not in (200, 201, 204):
                     continue
             proc = await asyncio.create_subprocess_exec(probe, "-v", "error", "-rtsp_transport", "tcp",
