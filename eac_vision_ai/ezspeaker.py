@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+from functools import lru_cache
 import json
 import os
 import re
@@ -95,14 +96,25 @@ def talk_level(payload):
     return level if type(level) is int and 1 <= level <= 100 else None
 
 
-def aac_frames(wav):
-    """One bounded, synthetic signal for the independent LAN test."""
+def aac_frames(wav=None, *, voice=None):
+    """AAC-LC, mono 16 kHz. Only local inputs, no playlists or network resources."""
     from pyezvizapi.streaming.local.hcnetsdk.talk import iter_hcnetsdk_talk_aac_frames
+    if voice is not None:
+        fmt = {".m4a":"mov",".mp3":"mp3",".wav":"wav"}[voice.suffix]
+        args = ["-protocol_whitelist", "file", "-f", fmt, "-i", str(voice)]
+    else:
+        args = ["-protocol_whitelist", "pipe", "-f", "wav", "-i", "pipe:0"]
     proc = subprocess.run([os.environ.get("EAC_FFMPEG", "/usr/bin/ffmpeg"), "-nostdin", "-v", "error",
-                           "-f", "wav", "-i", "pipe:0", "-ac", "1", "-ar", "16000", "-c:a", "aac",
+                           *args, "-t", "60", "-vn", "-ac", "1", "-ar", "16000", "-c:a", "aac",
                            "-profile:a", "aac_low", "-b:a", "32k", "-f", "adts", "pipe:1"],
-                          input=wav, timeout=4, check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    return list(iter_hcnetsdk_talk_aac_frames(io.BytesIO(proc.stdout)))[:46]
+                          input=wav, timeout=5, check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    return tuple(iter_hcnetsdk_talk_aac_frames(io.BytesIO(proc.stdout)))
+
+
+@lru_cache(maxsize=2)
+def alarm_frames(seconds):
+    from controls import alarm_wave
+    return aac_frames(alarm_wave(seconds))[:int(seconds/.064)]
 
 
 def talk_error(exc):
@@ -119,7 +131,9 @@ def talk_error(exc):
     if "format query refused" in message:
         return "lettura del formato rifiutata dalla telecamera"
     if "refused (status" in message:
-        return "apertura della chiamata rifiutata dalla telecamera"
+        result = re.search(r"refused \(status ([0-9]{1,10}), detail ([0-9]{1,10})\)", message)
+        code = (" ("+result[1]+"/"+result[2]+")") if result else ""
+        return "apertura della chiamata rifiutata dalla telecamera" + code
     if isinstance(exc, OSError):
         return "collegamento locale interrotto"
     if isinstance(exc, (ImportError, AttributeError, TypeError)):
@@ -139,25 +153,137 @@ def check_talk(source, serial):
         return False, talk_error(exc)
 
 
-def lan_test(source, serial, wav, stop):
-    count = 0
-    try:
-        client = lan_client(source, serial)
-        frames = aac_frames(wav)
-        if client is None or not frames or stop.is_set():
-            return False, "Prova locale annullata"
-        with client.open_talk(voice_channel=1, timeout=3., duration_seconds=10.) as channel:
-            start = time.monotonic()
-            for frame in frames:
-                if stop.is_set() or time.monotonic()-start >= 2.94:
-                    break
-                channel.send_audio(frame)
-                count += 1
-                if stop.wait(max(0, start + count * .064 - time.monotonic())):
-                    break
-        return count == len(frames), f"EZVIZ LAN · {count} blocchi AAC inviati · sessione chiusa"
-    except Exception as exc:
-        if count:
-            return False, f"EZVIZ LAN · sessione interrotta dopo {count} blocchi. Nessuna ripetizione."
-        return False, "EZVIZ LAN · " + talk_error(exc) + ". Nessuna ripetizione."
+def transmit(source, serial, frames, stop, deadline, *, retry=False):
+    """One thread owns one call. A frame attempted is never safe to re-send.
+    Returns (outcome, diagnostic). Only 'unopened' permits a different route.
+    """
+    sent = 0
+    attempted = False
+    if not frames:
+        return "unopened", "Nessun blocco audio"
+    for attempt in range(2 if retry else 1):
+        try:
+            if stop.is_set() or time.monotonic() >= deadline:
+                return "stopped", "Voce arrestata"
+            client = lan_client(source, serial)
+            if client is None:
+                return "unopened", "EZVIZ LAN non disponibile"
+            with client.open_talk(voice_channel=1, timeout=3., duration_seconds=70.) as channel:
+                start = time.monotonic()
+                for frame in frames:
+                    if stop.is_set() or time.monotonic() >= deadline:
+                        break
+                    attempted = True
+                    channel.send_audio(frame)
+                    sent += 1
+                    target = min(deadline,start+sent*.064)
+                    if stop.wait(max(0, target-time.monotonic())):
+                        break
+                    # Never burst after a stalled write.
+                    if time.monotonic() - target > .064:
+                        start = time.monotonic() - sent*.064
+            state = "sent" if sent == len(frames) else "stopped"
+            return state, f"EZVIZ LAN · {sent} blocchi AAC inviati · sessione chiusa"
+        except Exception as exc:
+            if attempted:
+                return "interrupted", f"EZVIZ LAN · interruzione dopo {sent} blocchi. Nessuna ripetizione."
+            reason = talk_error(exc)
+            if (retry and not attempt and ("rifiutata dalla telecamera" in reason or isinstance(exc, OSError))
+                    and time.monotonic()+1 < deadline and not stop.wait(.65)):
+                continue
+            return "unopened", "EZVIZ LAN · "+reason
 
+
+def lan_test(source, serial, wav, stop):
+    try:
+        frames = aac_frames(wav)[:46]
+        result, msg = transmit(source,serial,frames,stop,time.monotonic()+8)
+        return result=="sent", msg
+    except Exception:
+        return False, "Preparazione del formato AAC non riuscita"
+
+
+def tone_symbol(pcm):
+    """Classify a 100 ms window immediately. Do not retain samples, FFTs or speech."""
+    import numpy as np
+    v = np.frombuffer(pcm, dtype="<i2").astype(np.float32)
+    if len(v)!=800:
+        return 0
+    v -= v.mean()
+    if float(v @ v) < 800*16**2:
+        return 0
+    power = abs(np.fft.rfft(v*np.hanning(800)))**2
+    total = max(1., power[25:345].sum())
+    a, b = power[80:85].sum()/total, power[116:121].sum()/total
+    if a > .22 and a > 4*b:
+        return 1
+    if b > .22 and b > 4*a:
+        return 2
+    return -1
+
+
+def tone_result(symbols):
+    # Six half-second slots, alternating 820 / 1180 Hz. Require at least
+    # five consecutive slots, rejecting one-frequency noises and speech.
+    hits = 0
+    for start in range(max(0,len(symbols)-24)):
+        n=0
+        for slot in range(6):
+            pos = start+5*slot
+            if len(symbols)<pos+5 or not any(symbols[p:p+3] == [1+slot%2]*3 for p in range(pos,pos+3)):
+                break
+            n+=1
+        hits=max(hits,n)
+    if hits>=5:
+        return f"Sequenza rilevata dal microfono ({hits}/6 toni)"
+    if sum(1 for x in symbols if x) < 3:
+        return "Esito inconcludente, microfono senza segnale utile"
+    return f"Sequenza non confermata dal microfono ({hits}/6 toni)"
+
+
+async def measured_test(source, serial, wav, stop, stream):
+    import asyncio
+    if not re.fullmatch(r"[a-zA-Z0-9_-]+",stream):
+        return False, "Sorgente locale non disponibile"
+    ffmpeg = os.environ.get("EAC_FFMPEG", "/usr/bin/ffmpeg")
+    proc = await asyncio.create_subprocess_exec(
+        ffmpeg, "-nostdin","-loglevel","error","-rtsp_transport","tcp","-allowed_media_types","audio",
+        "-analyzeduration","300000","-probesize","32768","-i","rtsp://127.0.0.1:18554/"+stream,
+        "-map","0:a:0","-t","10","-ac","1","-ar","8000","-f","s16le","pipe:1",
+        stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL,limit=4096)
+    symbols=[]
+    ready=asyncio.Event()
+    async def monitor():
+        try:
+            while len(symbols)<100:
+                symbols.append(tone_symbol(await proc.stdout.readexactly(1600)))
+                if len(symbols)==6:
+                    ready.set()
+        except asyncio.IncompleteReadError:
+            pass
+    reader=asyncio.create_task(monitor())
+    try:
+        try:
+            await asyncio.wait_for(ready.wait(),4)
+        except TimeoutError:
+            return False, "Microfono non disponibile. Nessun tono inviato."
+        if stop.is_set() or reader.done():
+            return False, "Verifica interrotta prima della prova"
+        offset=len(symbols)
+        sent, detail = await asyncio.to_thread(lan_test,source,serial,wav,stop)
+        if not sent:
+            return False,detail
+        try:
+            await asyncio.wait_for(reader,2.4)
+        except TimeoutError:
+            pass
+        return True,detail+" · "+tone_result(symbols[offset:])
+    finally:
+        reader.cancel()
+        if proc.returncode is None:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+        await asyncio.gather(reader,return_exceptions=True)
+        await proc.communicate()

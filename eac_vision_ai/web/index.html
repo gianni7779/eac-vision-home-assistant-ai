@@ -90,10 +90,14 @@
 <div id="lan-edit" hidden><label>Volume EZVIZ LAN da 1 a 100<input disabled type="number" id="lan-volume" min="1" max="100" step="1" required></label>
 <button type="button" id="lan-save">Applica volume EZVIZ LAN</button></div>
 <button type="button" id="lan-check" hidden>Verifica voce LAN senza suono</button>
-<p id="lan-check-info" role="status" class="muted"></p><button id="speaker-native" type="button" hidden>Prova sirena EZVIZ · 3 s</button>
+<p id="lan-check-info" role="status" class="muted"></p><button type="button" id="lan-pause" hidden>Verifica senza flussi · pausa temporanea</button>
+<button type="button" id="lan-pause-yes" hidden>Conferma pausa di registrazione e AI</button>
+<button type="button" id="lan-pause-no" hidden>Annulla pausa</button>
+<button type="button" id="speaker-measured" hidden>Prova locale con riscontro microfono · 3 s</button>
+<button id="speaker-native" type="button" hidden>Prova sirena EZVIZ · 3 s</button>
 <button id="speaker-aac" type="button" hidden>Prova voce EZVIZ LAN · 3 s</button>
-<button id="speaker-test" type="button" hidden>Prova Parla · 3 secondi</button><button type="button" class="danger" id="speaker-confirm" hidden>Conferma prova di 3 secondi</button><button type="button" id="speaker-cancel" hidden>Annulla prova</button><p class="muted" role="status" id="speaker-result"></p><div class="dialog-actions"><button type="submit" class="primary">Salva telecamera</button></div></form></dialog>
+<button id="speaker-test" type="button" hidden>Prova ONVIF · 3 secondi</button><button type="button" class="danger" id="speaker-confirm" hidden>Conferma prova di 3 secondi</button><button type="button" id="speaker-cancel" hidden>Annulla prova</button><p class="muted" role="status" id="speaker-result"></p><div class="dialog-actions"><button type="submit" class="primary">Salva telecamera</button></div></form></dialog>
   <dialog id="camset-dialog" class="camset-dialog"><form method="dialog"><div class="dialog-heading"><div><span class="eyebrow">HOME ASSISTANT · EZVIZ E ONVIF</span><h2 id="camset-title">Impostazioni</h2></div><button id="camset-close" type="button" aria-label="Chiudi">×</button></div><p id="camset-hint" class="muted"></p><div id="camset-list" class="camset-list"></div></form></dialog><div id="toast" role="status" aria-live="polite"></div>
-  <script src="web/app.js?v=61" defer></script>
+  <script src="web/app.js?v=62" defer></script>
 </body>
 </html>

@@ -1013,6 +1013,8 @@ async def main() -> None:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        for stop in list(v.controls.voices.values()):
+            stop.set()
         v.controls.stop_tones()
         await asyncio.gather(*(task for _, task in list(v.controls.tones.values())), return_exceptions=True)
         await v.ai.stop()

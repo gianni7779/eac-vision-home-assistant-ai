@@ -724,7 +724,8 @@ class VisionAI:
             ready = self.config["enabled"] and self.detector and self.vision.relay and self.vision.relay.returncode is None and enough_memory
             # una telecamera staccata non apre né occupa un posto tra le telecamere analizzate
             wanted = [cid for cid, _ in self.vision.configured()
-                      if self.cam_config(cid)["detect"] and online.get(cid) is not False][:int(self.config["max_cameras"])] if ready else []
+                      if self.cam_config(cid)["detect"] and online.get(cid) is not False
+                      and getattr(self.vision,"speaker_pause",{}).get(cid,0) <= time.monotonic()][:int(self.config["max_cameras"])] if ready else []
             for cid in list(self.watchers):
                 # If frames stop or keep arriving without ever being queued, recycle this decoder.
                 count = self.runtime.get(cid, {}).get("inferences", 0)

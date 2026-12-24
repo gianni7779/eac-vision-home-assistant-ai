@@ -667,6 +667,7 @@ function resetLan(){
   lanTarget=null;
   $('lan-edit').hidden=$('speaker-aac').hidden=$('lan-check').hidden=$('lan-volume').disabled=true;
   $('lan-check-info').textContent='';
+  $('lan-pause').hidden=$('speaker-measured').hidden=$('lan-pause-no').hidden=$('lan-pause-yes').hidden=true;
 }
 async function checkLan(write){
   const cam=selectedCam, input=$('lan-volume'), prev=lanTarget;
@@ -685,7 +686,7 @@ async function checkLan(write){
       return;
     }
     $('lan-status').textContent='Altoparlante EZVIZ LAN '+d.level+' su 100'+(d.confirmed?' · modifica confermata':'');
-    $('lan-check').hidden=$('speaker-aac').hidden=false;
+    $('lan-check').hidden=$('speaker-aac').hidden=$('speaker-measured').hidden=false;
     if(d.writable){
       lanTarget={cam,level:d.level};
       input.value=d.level||'';
@@ -707,7 +708,8 @@ $('lan-check').addEventListener('click',async ()=>{
     const d=await request(camApi('speaker-lan',cam.id,'check=voice'),{method:'POST',headers:{'X-EAC-Control':'speaker-lan'}});
     if(cam!==selectedCam)return;
     $('lan-check-info').textContent='Voce LAN · '+d.message;
-    $('speaker-aac').hidden=!d.ready;
+    $('speaker-measured').hidden=$('speaker-aac').hidden=!d.ready;
+    $('lan-pause').hidden=d.ready;
   }catch(e){if(cam===selectedCam)$('lan-check-info').textContent=e.message}
   finally{$('lan-check').disabled=false}
 });
@@ -777,7 +779,28 @@ $('speaker-check').addEventListener('click',async ()=>{
   }catch(e){if(selectedCam===cam)$('speaker-info').textContent=e.message}
   finally{$('speaker-check').disabled=false}
 });
-for(const [id,route,title] of [['speaker-test','talk','Parla'],['speaker-native','native','sirena EZVIZ senza Parla'],['speaker-aac','lan','voce locale EZVIZ senza sirena']]){
+$('lan-pause').addEventListener('click',()=>{
+  if(!selectedCam)return;
+  resetSpeakerChoice();
+  $('lan-pause-no').hidden=$('lan-pause-yes').hidden=false;
+  $('lan-check-info').textContent='Sospendere registrazione e AI su '+selectedCam.name+' per circa 10–20 secondi? La verifica non emette suoni.';
+  $('lan-pause-no').focus();
+});
+$('lan-pause-no').addEventListener('click',()=>{
+  $('lan-pause-no').hidden=$('lan-pause-yes').hidden=true;
+  $('lan-check-info').textContent='Pausa annullata.';
+});
+$('lan-pause-yes').addEventListener('click',async ()=>{
+  const cam=selectedCam;
+  if(!cam)return;
+  $('lan-pause-no').hidden=$('lan-pause-yes').hidden=$('lan-pause').hidden=true;
+  $('lan-check-info').textContent='Verifica senza flussi in corso…';
+  try{
+    const d=await request(camApi('speaker-pause',cam.id),{method:'POST',headers:{'X-EAC-Control':'speaker-pause'}});
+    if(cam===selectedCam)$('lan-check-info').textContent=d.message;
+  }catch(e){if(cam===selectedCam)$('lan-check-info').textContent=e.message}
+});
+for(const [id,route,title] of [['speaker-measured','measured','voce locale con controllo delle frequenze del microfono, senza salvare audio'],['speaker-test','talk','ritorno ONVIF'],['speaker-native','native','sirena EZVIZ senza Parla'],['speaker-aac','lan','voce locale EZVIZ senza sirena']]){
   $(id).addEventListener('click',()=>{
     if(!selectedCam||$('speaker-test').disabled)return;
     speakerTarget={cam:selectedCam,route};
@@ -821,7 +844,7 @@ async function loadEzvizChoice(cam){
     $('speaker-test').hidden=!c.talk;
     $('speaker-native').hidden=!c.siren;
     $('speaker-lan').hidden=!c.device||!c.siren;
-    $('speaker-result').textContent=c.speaker||(c.talk?'Canale Parla rilevato. Suono da verificare sul posto.':'Canale Parla non rilevato. Premi Verifica per controllarlo senza emettere suoni.');
+    $('speaker-result').textContent=c.speaker||(c.talk?'Canale Parla rilevato. Suono da verificare sul posto.':'Ritorno ONVIF da verificare. Per la voce locale usa Leggi volume EZVIZ LAN.');
     const dev=d.devices.find(x=>x.id===c.device);
     const parts=[c.siren&&'sirena',c.light&&'faretto',c.ptz&&'PTZ',c.talk&&'parla'].filter(Boolean);
     hint.textContent=!d.devices.length?'Nessun account EZVIZ in Home Assistant: aggiungi l’integrazione EZVIZ per sirena, faretto e PTZ nelle app.':

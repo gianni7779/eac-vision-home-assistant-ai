@@ -229,6 +229,9 @@ class Controls:
         self._siren_restore: dict[str, list] = {}
         self.last_siren: dict[str, str] = {}
         self.audio_test = {}
+        self.voices = {}
+        self.alarm_aac = {}
+        self.prepare_alarm = asyncio.Lock()
         self.speaker_reason = {}
         self.speaker_alts = {}
         self.last_lan = {}
@@ -471,10 +474,22 @@ class Controls:
                     ptz.setdefault(d, e["entity_id"])
         return {"siren": siren, "light": light, "ptz": ptz if len(ptz) == 4 else {}}
 
+    def local_voice(self, cid):
+        source = getattr(self.v,"sources",{}).get(cid, "")
+        if not source.startswith("onvif://") or not self.devices:
+            return None
+        serial = self.ezviz_serial_for(cid)
+        if not re.fullmatch(r"[a-zA-Z0-9]{6,24}", serial):
+            return None
+        return source, serial
+
+    def offers_voice(self, cid):
+        return bool(self.talk_codec(cid) or self.local_voice(cid))
+
     def camera_flags(self, cid: str) -> dict:
         q = self.quick(cid)
         return {"ezPtz": bool(q["ptz"]), "ezSiren": bool(q["siren"]), "ezLight": bool(q["light"]),
-                "talk": self.talk_codec(cid) != "", "settings": bool(self.entities_for(cid))}
+                "talk": self.offers_voice(cid), "settings": bool(self.entities_for(cid))}
 
     def quick_state(self, cid: str) -> dict:
         q = self.quick(cid)
@@ -482,7 +497,7 @@ class Controls:
         return {"ptz": bool(q["ptz"]), "siren": bool(q["siren"]), "light": bool(q["light"]),
                 "sirenOn": st.get(q["siren"], {}).get("state") == "on" if q["siren"] else False,
                 "lightOn": st.get(q["light"], {}).get("state") == "on" if q["light"] else False,
-                "talk": self.talk_codec(cid) != "",
+                "talk": self.offers_voice(cid),
                 "ezviz": self.ezviz_device_for(cid) != ""}
 
     async def ptz(self, cid: str, direction: str, action: str) -> None:
@@ -765,17 +780,51 @@ class Controls:
 
     async def passive_talk(self, cid):
         # UI polling should not acquire a new RTSP session on a working speaker.
-        if cid not in self.audio_test and cid not in self.tones and not self.talk_codec(cid):
+        if cid not in self.audio_test and cid not in self.tones and not self.offers_voice(cid):
             await self.probe_talk(cid)
 
     def test_allowed(self, cid):
-        if cid in self.tones or cid in self.audio_test or time.monotonic()-self._talk.get(cid,-100) < 3:
+        if cid in self.tones or cid in self.audio_test or cid in self.voices or time.monotonic()-self._talk.get(cid,-100) < 3:
             return False
         state = lambda k: self.v.states.get(k, {}).get("state")
         return (state("script.eac_vision_sirene") == "off"
                 and state("input_boolean.eac_vision_solo_zone_ai") == "off"
                 and state(self.quick(cid)["siren"]) == "off"
                 and not getattr(getattr(self.v, "ai", None), "config", {}).get("zones_only", False))
+
+    async def pause_check(self, cid):
+        # A manual, single-camera test. The normal recorder/AI loops release
+        # their own processes. The deadline is independent of request lifetime.
+        if self.v.speaker_pause or not self.test_allowed(cid) or not self.local_voice(cid):
+            raise web.HTTPConflict(text="Prova non disponibile durante una chiamata o un allarme")
+        stop = self.audio_test[cid] = threading.Event()
+        end = self.v.speaker_pause[cid] = time.monotonic()+14
+        try:
+            while time.monotonic() < end-4:
+                if stop.is_set() or self.v.states.get("input_boolean.eac_vision_solo_zone_ai",{}).get("state")!="off":
+                    return "Verifica annullata"
+                if cid not in self.v.recorders and cid not in self.v.ai.watchers:
+                    async with asyncio.timeout(1), self.v.session.get(self.go_api+"/api/streams") as r:
+                        if r.status != 200:
+                            break
+                        data=await r.json(content_type=None)
+                    names=[cid,"ai_"+cid,"speaker_"+cid,"speaker_sub_"+cid]
+                    if not any((data.get(n) or {}).get("consumers") or any(p.get("medias")
+                             for p in (data.get(n) or {}).get("producers") or []) for n in names):
+                        await asyncio.sleep(1)
+                        if stop.is_set():
+                            return "Verifica annullata"
+                        async with asyncio.timeout(4):
+                            ready,reason=await asyncio.to_thread(ezspeaker.check_talk,*self.local_voice(cid))
+                        return "Senza flussi EAC · "+reason
+                await asyncio.sleep(.35)
+            return "Verifica inconcludente, un flusso è ancora attivo"
+        except Exception:
+            return "Verifica locale non conclusa"
+        finally:
+            self.v.speaker_pause.pop(cid,None)
+            self.audio_test.pop(cid,None)
+            self.reset_speaker(cid)
 
     async def isolated_test(self, cid, route):
         if not self.test_allowed(cid):
@@ -784,12 +833,15 @@ class Controls:
         stop = threading.Event()
         self.audio_test[cid] = stop
         try:
-            if route == "lan":
+            if route in ("lan","measured"):
                 source = self.v.sources.get(cid, "")
                 serial = self.ezviz_serial_for(cid)
                 when, origin, level = self.last_lan.get(cid, (-600, None, None))
                 if origin != (serial, source) or level is None or time.monotonic() - when > 300:
                     return False, "Verifica prima il volume EZVIZ LAN"
+                if route == "measured":
+                    stream = self.v.recorder_audio_source.get(cid) or cid
+                    return await ezspeaker.measured_test(source,serial,alarm_wave(3),stop,stream)
                 return await asyncio.to_thread(ezspeaker.lan_test, source, serial, alarm_wave(3), stop)
             if route != "native":
                 return False, "Prova non valida"
@@ -939,6 +991,9 @@ class Controls:
         return ""
 
     def stop_tones(self, cid=None) -> None:
+        for name, stop in list(self.alarm_aac.items()):
+            if cid is None or name == cid:
+                stop.set()
         for name, stop in list(self.audio_test.items()):
             if cid is None or name == cid:
                 stop.set()
@@ -972,6 +1027,8 @@ class Controls:
     def start_tone(self, cid: str, seconds: int = 60) -> asyncio.Task | None:
         if cid in self.tones:
             return None
+        if cid in self.voices:
+            self.voices[cid].set()
         stop = asyncio.Event()
         task = asyncio.create_task(self._play_tone(cid, seconds, stop))
         self.tones[cid] = (stop, task)
@@ -1004,12 +1061,35 @@ class Controls:
         dest = None
         ok = False
         deadline = time.monotonic() + seconds
+        local_reason = ""
         try:
+            link = self.local_voice(cid) if seconds == 60 else None
+            if link:
+                gate = self.alarm_aac[cid] = threading.Event()
+                self.tone_status[cid] = "Apertura voce locale EZVIZ"
+                try:
+                    async with self.prepare_alarm:
+                        frames = await asyncio.to_thread(ezspeaker.alarm_frames, seconds)
+                    async with self.audio_lock.setdefault(cid, asyncio.Lock()):
+                        if stop.is_set() or gate.is_set():
+                            return False
+                        outcome, local_reason = await asyncio.to_thread(ezspeaker.transmit, *link,
+                                frames, gate, deadline, retry=True)
+                    if outcome != "unopened":
+                        self.tone_status[cid] = local_reason
+                        return outcome in ("sent","stopped")
+                except (ImportError, OSError, ValueError):
+                    local_reason = "Formato locale non disponibile"
+                finally:
+                    gate.set()
+                    self.alarm_aac.pop(cid, None)
+                if stop.is_set() or time.monotonic() >= deadline:
+                    return False
             if not self.talk_codec(cid):
                 self.reset_speaker(cid)
             codec = await self.probe_talk(cid)
             if not codec:
-                self.tone_status[cid] = "Canale altoparlante non disponibile"
+                self.tone_status[cid] = ((local_reason+" · ") if local_reason else "") + "Canale altoparlante non disponibile"
                 return False
             if stop.is_set():
                 return False
@@ -1085,11 +1165,16 @@ class Controls:
     async def talk(self, cid: str, request: web.Request) -> None:
         if cid in self.tones or cid in self.audio_test:
             raise web.HTTPConflict(text="Ferma la sirena prima di parlare")
-        if not self.talk_codec(cid):
-            self.reset_speaker(cid)
-        codec = await self.probe_talk(cid)
-        if not codec:
-            raise web.HTTPNotFound(text="Questa telecamera non accetta l'audio dall'app (manca il canale audio di ritorno)")
+        if cid in self.voices:
+            raise web.HTTPConflict(text="È già in corso una chiamata su questa telecamera")
+        link = self.local_voice(cid)
+        codec = ""
+        if not link:
+            if not self.talk_codec(cid):
+                self.reset_speaker(cid)
+            codec = await self.probe_talk(cid)
+            if not codec:
+                raise web.HTTPNotFound(text="Questa telecamera non accetta l'audio dall'app (manca il canale audio di ritorno)")
         if time.monotonic() - self._talk.get(cid, 0) < 1:
             raise web.HTTPTooManyRequests(text="Attendi un momento")
         self._talk[cid] = time.monotonic()
@@ -1108,6 +1193,34 @@ class Controls:
                     fh.write(chunk)
             if size < 200:
                 raise web.HTTPBadRequest(text="Messaggio vocale vuoto")
+            if link:
+                if cid in self.tones or cid in self.audio_test or cid in self.voices:
+                    raise web.HTTPConflict(text="Canale audio in uso")
+                gate = self.voices[cid] = threading.Event()
+                try:
+                    async with self.audio_lock.setdefault(cid, asyncio.Lock()):
+                        if gate.is_set() or cid in self.tones:
+                            raise web.HTTPConflict(text="Sirena attiva")
+                        try:
+                            frames = await asyncio.to_thread(ezspeaker.aac_frames,voice=Path(path))
+                        except Exception:
+                            raise web.HTTPBadRequest(text="Formato del messaggio vocale non valido") from None
+                        outcome, message = await asyncio.to_thread(ezspeaker.transmit, *link, frames, gate,
+                                time.monotonic()+65, retry=True)
+                        self.tone_status[cid] = message
+                        if outcome == "sent":
+                            return
+                        if outcome != "unopened" or gate.is_set():
+                            raise web.HTTPBadGateway(text=message)
+                finally:
+                    gate.set()
+                    self.voices.pop(cid, None)
+                if cid in self.tones or cid in self.audio_test:
+                    raise web.HTTPConflict(text="Sirena attiva")
+                self.reset_speaker(cid)
+                codec = await self.probe_talk(cid)
+                if not codec:
+                    raise web.HTTPBadGateway(text=message+" · ritorno ONVIF non disponibile")
             src = speaker_source(path, codec)
             assert self.v.session
             dest = self.talk_dest.get(cid, cid)
@@ -1360,8 +1473,8 @@ def add_routes(app: web.Application, controls_of, cid_of, prefix: str = "/eacnvr
             raise web.HTTPForbidden(text="Usa il pulsante di verifica")
         cid = cid_of(request)
         c = controls_of(request)
-        if cid in c.tones or cid in c.audio_test:
-            raise web.HTTPConflict(text="Attendi la fine dell’allarme")
+        if cid in c.tones or cid in c.audio_test or cid in c.voices:
+            raise web.HTTPConflict(text="Attendi la fine dell’allarme o della chiamata")
         # A check requested by the operator must not display startup failures
         # cached by an automatic probe while the relay was still starting.
         when, _ = c.extra_probe.get(cid, (-3600., ""))
@@ -1415,6 +1528,13 @@ def add_routes(app: web.Application, controls_of, cid_of, prefix: str = "/eacnvr
             raise web.HTTPConflict(text="Volume EZVIZ LAN non confermato. Rileggi il livello.")
         return web.json_response(info)
 
+    async def pause_check(request):
+        if request.headers.get("X-EAC-Control") != "speaker-pause":
+            raise web.HTTPForbidden(text="Usa il pulsante di verifica")
+        cid,c = cid_of(request),controls_of(request)
+        msg = await asyncio.shield(c.pause_check(cid))
+        return web.json_response({"message":msg+" · pausa terminata"})
+
     async def speaker_test(request):
         if request.headers.get("X-EAC-Control") != "speaker-test":
             raise web.HTTPForbidden(text="Usa il pulsante di prova altoparlante")
@@ -1423,12 +1543,12 @@ def add_routes(app: web.Application, controls_of, cid_of, prefix: str = "/eacnvr
         if c.v.states.get("script.eac_vision_sirene", {}).get("state") == "on":
             raise web.HTTPConflict(text="Attendi la fine dell’allarme")
         route = request.query.get("route", "talk")
-        if route in ("lan","native"):
+        if route in ("lan","native","measured"):
             ok, status = await asyncio.shield(c.isolated_test(cid, route))
             if not ok:
                 raise web.HTTPBadGateway(text=status)
             return web.json_response({"ok": True, "status":status})
-        if route!="talk" or cid in c.audio_test:
+        if route!="talk" or cid in c.audio_test or cid in c.voices:
             raise web.HTTPConflict(text="Prova non disponibile")
         task = c.start_tone(cid, 3)
         if task is None:
@@ -1438,6 +1558,7 @@ def add_routes(app: web.Application, controls_of, cid_of, prefix: str = "/eacnvr
         return web.json_response({"ok": True, "status": c.tone_status.get(cid, "")})
 
     if prefix != "/eacnvr":
+        app.router.add_post(prefix + "/speaker-pause", pause_check)
         app.router.add_post(prefix + "/speaker-lan", local_speaker)
         app.router.add_post(prefix + "/speaker-level", output_level)
         app.router.add_post(prefix + "/speaker-check", speaker_check)

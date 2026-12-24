@@ -31,7 +31,7 @@ GO_API = "http://127.0.0.1:11984"
 GO_RTSP = "rtsp://127.0.0.1:18554"
 MAX_CAMERAS = 16
 APP_NAME = "EAC Vision AI Home Assistant"
-APP_VERSION = "0.2.61"
+APP_VERSION = "0.2.62"
 # Con l'orologio di arrivo un fotogramma viene registrato uno o due secondi dopo essere stato ripreso
 # (il nome del file è il secondo in cui si apre il segmento).
 ARRIVAL_LATENCY = 1
@@ -130,6 +130,8 @@ class Vision:
             self.config = json.loads(self.config_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             self.config = {}
+        # Volatile maintenance window, never saved to the configuration.
+        self.speaker_pause = {}
         self.config.setdefault("cameras", {})
         self.config.setdefault("storage_path", "")
         self.config.setdefault("storage_id", "")
@@ -707,7 +709,8 @@ class Vision:
                     self.memory_paused = False
                     print("EAC Vision: memoria recuperata; riprendo le registrazioni", flush=True)
                 enabled = self.configured()[:MAX_CAMERAS]
-                allowed = {cid for cid, cam in enabled if root and not self.memory_paused and self.relay and self.relay.returncode is None
+                allowed = {cid for cid, cam in enabled if root and not self.memory_paused
+                           and self.speaker_pause.get(cid,0) <= time.monotonic() and self.relay and self.relay.returncode is None
                            and (cam.get("mode") == "continuous" or (cam.get("mode") == "motion" and self.motion_active(cid, cam)))}
                 for cid, proc in list(self.recorders.items()):
                     if proc.returncode is not None:

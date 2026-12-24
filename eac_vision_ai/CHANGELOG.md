@@ -1,3 +1,7 @@
+## 0.2.62
+
+Parla e il suono di supporto alle sirene usano la voce locale EZVIZ sulle telecamere associate. Le chiamate sono indipendenti, con priorità all'allarme e chiusura del canale a fine utilizzo. Se una camera rifiuta l'apertura si può usare il ritorno ONVIF prima di inviare audio. Nessuna ripetizione del messaggio dopo un invio anche parziale. Le anteprime non aprono la voce.
+
 ## 0.2.61
 
 Parla verifica prima il solo audio. Se il profilo principale non offre un canale di ritorno, EAC verifica anche il profilo secondario dello stesso dispositivo senza interrompere le registrazioni. In Configura, la verifica della voce LAN apre e chiude la chiamata senza inviare audio. Le prove sonore restano manuali.

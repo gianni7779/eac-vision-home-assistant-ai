@@ -592,6 +592,122 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(seen, ["speaker_" + cid])
         self.assertEqual(c.talk_dest[cid], "speaker_" + cid)
 
+    def test_camera_tone_detection_requires_alternation(self):
+        import ezspeaker as ez
+        samples=server.controls.alarm_wave(3)[44:]
+        symbols=[ez.tone_symbol(samples[i:i+1600]) for i in range(0,len(samples),1600)]
+        self.assertIn("6/6",ez.tone_result([-1]*7+symbols+[0]*3))
+        for values in ([1]*80,[2]*80,[0]*80,[-1]*80,[1,2]*40,[1]*10+[2]*8):
+            self.assertNotIn("Sequenza rilevata",ez.tone_result(values))
+
+    async def test_isolation_pause_always_clears(self):
+        c=self.vision.controls
+        cid=self.cid
+        c.v.ai=SimpleNamespace(watchers={})
+        c.test_allowed=lambda k:True
+        c.local_voice=lambda k:("local","MOCK01")
+        c.v.states["input_boolean.eac_vision_solo_zone_ai"]={"state":"off"}
+        c.v.recorders[cid]=object()
+        try:
+            probe=asyncio.create_task(c.pause_check(cid))
+            await asyncio.sleep(.02)
+            self.assertEqual(list(c.v.speaker_pause),[cid])
+            with self.assertRaises(web.HTTPConflict):
+                await c.pause_check("other")
+            probe.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await probe
+            self.assertFalse(c.v.speaker_pause)
+            self.assertFalse(c.audio_test)
+        finally:
+            c.v.recorders.pop(cid,None)
+
+    def test_native_speaker_no_replay_after_first_write(self):
+        import ezspeaker as ez
+        from threading import Event
+        from unittest.mock import MagicMock
+        client=MagicMock()
+        channel=client.open_talk.return_value.__enter__.return_value
+        channel.send_audio.side_effect=TimeoutError
+        with patch.object(ez,"lan_client",return_value=client):
+            outcome,_=ez.transmit("","",[b"frame"],Event(),time.monotonic()+3,retry=True)
+        self.assertEqual(outcome,"interrupted")
+        channel.send_audio.assert_called_once()
+        client.open_talk.assert_called_once()
+        client.open_talk.return_value.__exit__.assert_called_once()
+
+    async def test_alarm_sends_once_and_can_stop_all_native_routes(self):
+        import ezspeaker as ez
+        from unittest.mock import MagicMock
+        c=self.vision.controls
+        names=["cam"+str(i) for i in range(7)]
+        c.local_voice=lambda cid:(cid,"MOCK001")
+        c.quick=lambda n: {"siren":"siren."+n}
+        c.v.configured=lambda:[(n,{}) for n in names]
+        clients={n:MagicMock() for n in names}
+        channels=[v.open_talk.return_value.__enter__.return_value for v in clients.values()]
+        with patch.object(ez,"alarm_frames",return_value=[b"block"]*937), \
+             patch.object(ez,"lan_client",side_effect=lambda n,s:clients[n]), \
+             patch.object(c,"_speaker_command") as old:
+            for n in names:
+                for _ in range(2):
+                    c.siren_change("siren."+n,"off","on")
+            tasks=[t for _,t in c.tones.values()]
+            for _ in range(100):
+                if all(t.send_audio.called for t in channels):
+                    break
+                await asyncio.sleep(.01)
+            self.assertTrue(all(t.send_audio.called for t in channels))
+            c.stop_tones()
+            await asyncio.wait_for(asyncio.gather(*tasks),2)
+            self.assertFalse(c.alarm_aac)
+            self.assertFalse(c.tones)
+            for client in clients.values():
+                client.open_talk.assert_called_once()
+                client.open_talk.return_value.__exit__.assert_called_once()
+            old.assert_not_called()
+
+    async def test_voice_prefers_lan_and_only_falls_back_before_audio(self):
+        import ezspeaker as ez
+        from unittest.mock import AsyncMock
+        c=self.vision.controls
+        cid=self.cid
+        c.local_voice=lambda k:("local","MOCK00")
+        def message():
+            return SimpleNamespace(content_type="audio/mp4",
+              content=SimpleNamespace(read=AsyncMock(side_effect=[bytes(201),b""])))
+        with patch.object(c,"probe_talk",return_value="") as probe, \
+             patch.object(ez,"aac_frames",return_value=[b"abc"]), \
+             patch.object(ez,"transmit",return_value=("sent","inviato")) as send:
+            await c.talk(cid,message())
+            probe.assert_not_called()
+            self.assertFalse(c.voices)
+            send.return_value=("interrupted","interrotto")
+            c._talk.clear()
+            with self.assertRaises(web.HTTPBadGateway):
+                await c.talk(cid,message())
+            probe.assert_not_called()
+            c._talk.clear()
+            send.return_value=("unopened","rifiutato")
+            with self.assertRaises(web.HTTPBadGateway):
+                await c.talk(cid,message())
+            probe.assert_awaited_once()
+            self.assertFalse(c.voices)
+
+    async def test_lan_busy_camera_does_not_block_others(self):
+        import ezspeaker as ez
+        c=self.vision.controls
+        c.local_voice=lambda cid:(cid,"MOCK001")
+        def deliver(src,*args,**kwargs):
+            return ("unopened","occupato") if src=="busy" else ("sent","inviato")
+        with patch.object(ez,"alarm_frames",return_value=[b"abc"]), \
+             patch.object(ez,"transmit",side_effect=deliver), \
+             patch.object(c,"probe_talk",return_value="") as probe:
+            self.assertEqual(await asyncio.gather(c.start_tone("busy"),c.start_tone("ok")),[False,True])
+            probe.assert_awaited_once_with("busy")
+            self.assertIn("occupato",c.tone_status["busy"])
+            self.assertIn("inviato",c.tone_status["ok"])
+
     async def test_unavailable_primary_uses_only_separate_secondary(self):
         c=self.vision.controls
         cid=self.cid
