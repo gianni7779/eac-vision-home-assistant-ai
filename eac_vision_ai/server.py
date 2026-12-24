@@ -285,6 +285,15 @@ async def snapshot(request: web.Request) -> web.Response:
         raise web.HTTPBadGateway(text="Home Assistant non risponde") from exc
 
 
+def listening_stream(request: web.Request, cid: str, video: str) -> str:
+    if request.query.get("audio") != "1":
+        return video
+    # Prefer the same microphone as continuous recordings, even for the substream.
+    low = low_streams(request).get(cid)
+    audio = "ai_" + cid if low == "ai_" + cid and vision(request).recorder_audio_source.get(cid) == low else cid
+    return "listen_" + video + "_" + audio
+
+
 async def relay_live(request: web.Request) -> web.WebSocketResponse:
     cid = cid_of(request) if "cid" in request.match_info else request.query.get("src", "")
     v = vision(request)
@@ -297,6 +306,7 @@ async def relay_live(request: web.Request) -> web.WebSocketResponse:
     if request.query.get("sub") == "1":
         # griglia: profilo ONVIF leggero (quello che usa già l'AI), molto più leggero per TV e Fire TV
         stream = low_streams(request).get(cid) or cid
+    stream = listening_stream(request, cid, stream)
     try:
         upstream = await v.session.ws_connect(GO_API.replace("http://", "ws://") + "/api/ws?src=" + quote(stream),
                                                heartbeat=25)
@@ -503,7 +513,7 @@ async def hls(request: web.Request) -> web.Response:
         mode = request.query.get("mode", "mp4")
         if mode not in {"mp4", "ts"}:
             raise web.HTTPBadRequest(text="Formato HLS non valido")
-        upstream_path = "/api/stream.m3u8?" + urlencode({"src": stream}) + ("&mp4" if mode == "mp4" else "")
+        upstream_path = "/api/stream.m3u8?" + urlencode({"src": listening_stream(request, cid, stream)}) + ("&mp4" if mode == "mp4" else "")
     assert v.session
     fix = None
     if asset == "init.mp4":

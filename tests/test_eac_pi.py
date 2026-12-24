@@ -543,6 +543,46 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
         denied = await self.lan.get('/eacnvr/hls.m3u8?src=' + self.cid)
         self.assertEqual(denied.status, 403)
 
+    async def test_global_sirens_explicit_authenticated_post(self):
+        calls = []
+        async def service(*args):
+            calls.append(args)
+        self.vision.controls.call = service
+        script = "script.eac_vision_sirene"
+        path = "/eacnvr/sirens?key=" + self.vision.client_key
+        self.assertEqual((await self.lan.post("/eacnvr/sirens?on=1")).status, 403)
+        self.assertEqual((await self.lan.get(path + "&on=1")).status, 405)
+        for arg in ("", "&on=1&on=0", "&on=true", "&on=2"):
+            self.assertEqual((await self.lan.post(path + arg)).status, 400)
+        self.assertEqual((await self.lan.post(path + "&on=1")).status, 409)
+        self.assertEqual((await self.ingress.post("/api/cam/sirens?on=1")).status, 403)
+        self.assertFalse(calls)
+        self.vision.states[script] = {"state":"off"}
+        self.assertEqual((await self.lan.post(path + "&on=1")).status, 200)
+        self.vision.states[script] = {"state":"on"}
+        self.assertEqual((await self.lan.post(path + "&on=1")).status, 409)
+        self.assertEqual((await self.ingress.post("/api/cam/sirens?on=0", headers={"X-EAC-Control":"sirens"})).status, 200)
+        self.vision.states.pop(script)
+        self.assertEqual((await self.lan.post(path + "&on=0")).status, 200)
+        self.assertEqual(calls, [("script","turn_on",{"entity_id":script,"variables":{"comando":cmd}})
+                                 for cmd in ("avvia","ferma","ferma")])
+
+    async def test_live_audio_is_on_demand_and_shares_recorder_source(self):
+        cid = self.cid
+        low = "ai_" + cid
+        v = self.vision
+        v.ai = SimpleNamespace(low_streams={cid:low})
+        req = SimpleNamespace(app={server.VISION_KEY:v}, query={})
+        self.assertEqual(server.listening_stream(req, cid, low), low)
+        req.query["audio"] = "1"
+        config = v.relay_config()
+        self.assertIn("listen_" + cid + "_" + cid + ":", config)
+        self.assertIn("?audio#audio=aac", config)
+        self.assertNotIn("#video=", config)
+        self.assertEqual(server.listening_stream(req,cid,low), "listen_" + low + "_" + cid)
+        v.recorder_audio_source[cid] = low
+        self.assertEqual(server.listening_stream(req,cid,cid), "listen_" + cid + "_" + low)
+
     async def test_hls_supports_ios_mp4_and_ts_fallback(self):
         class FakeResponse:
             status = 200
@@ -565,6 +605,8 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
         endpoint = f"/eacnvr/hls.m3u8?src={self.cid}&key={self.vision.client_key}"
         self.assertEqual((await self.lan.get(endpoint)).status, 200)
         self.assertTrue(fake.urls[-1].endswith("&mp4"))
+        self.assertEqual((await self.lan.get(endpoint + "&audio=1")).status, 200)
+        self.assertIn("src=listen_" + self.cid + "_" + self.cid + "&mp4", fake.urls[-1])
         self.assertEqual((await self.lan.get(endpoint + "&mode=ts")).status, 200)
         self.assertTrue(fake.urls[-1].endswith("src=" + self.cid))
         self.assertEqual((await self.lan.get(endpoint + "&mode=invalid")).status, 400)

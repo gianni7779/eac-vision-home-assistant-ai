@@ -31,7 +31,7 @@ GO_API = "http://127.0.0.1:11984"
 GO_RTSP = "rtsp://127.0.0.1:18554"
 MAX_CAMERAS = 16
 APP_NAME = "EAC Vision AI Home Assistant"
-APP_VERSION = "0.2.52"
+APP_VERSION = "0.2.53"
 # Con l'orologio di arrivo un fotogramma viene registrato uno o due secondi dopo essere stato ripreso
 # (il nome del file è il secondo in cui si apre il segmento).
 ARRIVAL_LATENCY = 1
@@ -388,6 +388,14 @@ class Vision:
                  'webrtc:', '  listen: ""', 'srtp:', '  listen: ""', 'log:', '  level: warn', 'streams:']
         for cid, cam in self.configured():
             lines.append("  " + cid + ": " + json.dumps(self.sources[cid]))
+            # Aliases are lazy: grid, AI and recorder never start an audio encoder.
+            # Read only from the local relay. Pass native AAC through if available.
+            for video in (cid, "ai_" + cid):
+                for audio in (cid, "ai_" + cid):
+                    name = "listen_" + video + "_" + audio
+                    feeds = [GO_RTSP + "/" + video + ("?video&audio=aac" if video == audio else "?video")]
+                    feeds.append("ffmpeg:" + GO_RTSP + "/" + audio + "?audio#audio=aac")
+                    lines.append("  " + name + ": " + json.dumps(feeds))
         return "\n".join(lines) + "\n"
 
     async def start_relay(self) -> None:

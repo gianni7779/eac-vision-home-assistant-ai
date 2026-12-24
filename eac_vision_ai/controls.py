@@ -60,6 +60,7 @@ class Controls:
         self._lock = asyncio.Lock()
         self._ptz: dict[str, asyncio.Task] = {}
         self._ptz_locks: dict[str, asyncio.Lock] = {}
+        self.group_commands = asyncio.Lock()
         self._siren_restore: dict[str, list] = {}
         self.last_siren: dict[str, str] = {}
         self._talk: dict[str, float] = {}
@@ -706,6 +707,27 @@ def add_routes(app: web.Application, controls_of, cid_of, prefix: str = "/eacnvr
         await c.ptz(cid, d, a)
         return web.json_response({"ok": True})
 
+    async def sirens(request):
+        values = request.query.getall("on", [])
+        if values not in (["1"], ["0"]):
+            raise web.HTTPBadRequest(text="Indica un solo comando sirene, 1 oppure 0")
+        if prefix == "/api/cam" and request.headers.get("X-EAC-Control") != "sirens":
+            raise web.HTTPForbidden(text="Usa il pulsante Sirene di EAC Vision")
+        c = controls_of(request)
+        start = values == ["1"]
+        script = "script.eac_vision_sirene"
+        async with c.group_commands:
+            state = c.v.states.get(script, {}).get("state")
+            if start and state not in ("on", "off"):
+                raise web.HTTPConflict(text="Script EAC Vision Sirene non disponibile in Home Assistant")
+            if start and state == "on":
+                raise web.HTTPConflict(text="Ciclo sirene già in corso")
+            # Restart the dedicated HA script with an explicit stop. Turning off
+            # the script itself would cancel its timer and leave sirens sounding.
+            await c.call("script", "turn_on", {"entity_id": script,
+                         "variables": {"comando": "avvia" if start else "ferma"}})
+        return web.json_response({"ok": True})
+
     async def siren(request):
         cid = cid_of(request)
         c = controls_of(request)
@@ -757,6 +779,7 @@ def add_routes(app: web.Application, controls_of, cid_of, prefix: str = "/eacnvr
     app.router.add_get(prefix + "/controls", quick)
     app.router.add_get(prefix + "/ptz", ptz)
     app.router.add_post(prefix + "/ptz", ptz)
+    app.router.add_post(prefix + "/sirens", sirens)
     app.router.add_get(prefix + "/siren", siren)
     app.router.add_post(prefix + "/siren", siren)
     app.router.add_get(prefix + "/light", light)

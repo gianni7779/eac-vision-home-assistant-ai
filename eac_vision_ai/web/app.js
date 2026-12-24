@@ -346,7 +346,7 @@ function startDetailStream(id, withAudio) {
   const player=new MsePlayer(video,id,message=>{
     if(detailCamId!==id||detailPlayer!==player)return;
     if(withAudio){
-      detailAudioOn=false;detailAudioAvailable=false;detailAudioChecked=true;updateDetailAudioButton();
+      detailAudioAvailable=false;detailAudioChecked=true;updateDetailAudioButton();
       detailStatus('Audio non compatibile; avvio il video…');
       startDetailStream(id,false);
       return;
@@ -355,20 +355,26 @@ function startDetailStream(id, withAudio) {
     clearTimeout(detailRetryTimer);
     // Un distacco momentaneo di go2rtc/HA non deve lasciare la camera grande
     // ferma su una foto: ricollega il live in modo trasparente.
-    detailRetryTimer=setTimeout(()=>{if(detailCamId===id)startDetailStream(id,false)},1500);
+    detailRetryTimer=setTimeout(()=>{if(detailCamId===id)startDetailStream(id,true)},1500);
   },{audio:withAudio,autoReconnect:false,onMime:mime=>{
     if(detailCamId!==id||detailPlayer!==player)return;
     detailAudioChecked=true;
     detailAudioAvailable=withAudio&&/(?:mp4a\.40\.|flac|opus)/i.test(mime);
+    video.muted=!(detailAudioOn&&detailAudioAvailable);
     updateDetailAudioButton();
-  },onAutoplayBlocked:()=>{if(detailCamId===id&&detailPlayer===player)detailStatus('Tocca il video per avviare la riproduzione')}});
+  },onAutoplayBlocked:()=>{
+    if(detailCamId!==id||detailPlayer!==player)return;
+    video.muted=true;detailAudioOn=false;updateDetailAudioButton();
+    video.play().then(()=>{if(detailPlayer===player)detailStatus('Tocca Attiva audio per ascoltare')})
+      .catch(()=>{if(detailPlayer===player)detailStatus('Tocca il video per avviare la riproduzione')});
+  }});
   detailPlayer=player;
   player.start();
 }
 function loadDetailCamera(id) {
   const cam=detailCams.find(item=>item.id===id);
   if(!cam)return;
-  detailCamId=id;detailAudioOn=false;detailAudioAvailable=false;detailAudioChecked=false;updateDetailAudioButton();
+  detailAudioOn=detailCamId===null||detailAudioOn;detailCamId=id;detailAudioAvailable=false;detailAudioChecked=false;updateDetailAudioButton();
   clearTimeout(detailRetryTimer);resetDetailView();
   $('detail-name').textContent=cam.name;
   $('camera-detail').setAttribute('aria-label','Telecamera '+cam.name);
@@ -517,6 +523,7 @@ class MsePlayer {
     const codecs=videoCodecs.concat(audioCodecs).filter(c=>{try{return MediaSource.isTypeSupported('video/mp4; codecs="'+c+'"')}catch{return false}}).join(',');
     const url=new URL(apiUrl('api/live/'+encodeURIComponent(this.id)),location.origin); url.protocol=location.protocol==='https:'?'wss:':'ws:';
     if(this.options.sub)url.searchParams.set('sub','1');
+    if(this.options.audio)url.searchParams.set('audio','1');
     const ws=new WebSocket(url); this.ws=ws; ws.binaryType='arraybuffer';
     ws.onopen=()=>ws.send(JSON.stringify({type:'mse',value:codecs}));
     ws.onmessage=event=>{
@@ -1062,6 +1069,24 @@ $('detail-reload').addEventListener('click',()=>{if(detailCamId)loadDetailCamera
 $('detail-ptz-toggle').addEventListener('click',()=>{const p=$('detail-ptz');p.hidden=!p.hidden;$('detail-ptz-toggle').setAttribute('aria-pressed',String(!p.hidden))});
 $('detail-light').addEventListener('click',toggleDetailLight);
 $('detail-siren').addEventListener('click',detailSiren);
+let sirensCommand=0;
+for(const id of ['all-sirens','detail-all-sirens'])$(id).addEventListener('click',()=>{
+  $('sirens-result').textContent='';
+  $('sirens-dialog').showModal();
+});
+async function groupSirens(start){
+  if(start&&!confirm('Attivare tutte le sirene per 1 minuto?'))return;
+  const seq=++sirensCommand;
+  $('sirens-on').disabled=true;
+  $('sirens-result').textContent='Invio in corso…';
+  try{
+    await request('api/cam/sirens?on='+(start?'1':'0'),{method:'POST',headers:{'X-EAC-Control':'sirens'}});
+    if(seq===sirensCommand)$('sirens-result').textContent=start?'Avvio inviato · 1 minuto':'Arresto inviato a tutte le sirene';
+  }catch(e){if(seq===sirensCommand)$('sirens-result').textContent='Comando non confermato. '+e.message}
+  finally{if(seq===sirensCommand)$('sirens-on').disabled=false}
+}
+$('sirens-on').addEventListener('click',()=>groupSirens(true));
+$('sirens-off').addEventListener('click',()=>groupSirens(false));
 $('detail-settings').addEventListener('click',()=>{if(detailCamId)openCamSettings(detailCamId)});
 $('camset-close').addEventListener('click',()=>$('camset-dialog').close());
 for(const b of document.querySelectorAll('#detail-ptz button')){

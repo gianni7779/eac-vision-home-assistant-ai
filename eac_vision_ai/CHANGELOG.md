@@ -1,3 +1,7 @@
+## 0.2.53
+
+Audio in diretta su richiesta con AAC per i telefoni, senza ricodificare il video. La vista web apre la telecamera con audio quando il browser lo consente. Comando Sirene sul web e nelle app per avviare un minuto o fermare subito il ciclo configurato in Home Assistant tramite script.eac_vision_sirene.
+
 ## 0.2.52
 
 Anteprima rapida della telecamera selezionata mentre si collega il video principale. Il server riusa l'immagine già decodificata e la prepara solo su richiesta, senza nuovi processi video. La vista web interrompe anche i flussi MJPEG nascosti.
