@@ -772,6 +772,8 @@ class VisionAI:
                 ids = [cid for cid, cam in self.vision.configured()
                        if self.cam_config(cid)["detect"] and self.vision.camera_online(cid, cam) is not False]
                 for cid in ids[:int(self.config["max_cameras"])]:
+                    if getattr(self.vision,"speaker_pause",{}).get(cid,0)>time.monotonic():
+                        continue
                     if cid in self.low_streams or time.monotonic() < self.low_retry_at.get(cid, 0):
                         continue
                     self.low_retry_at[cid] = time.monotonic() + 3600

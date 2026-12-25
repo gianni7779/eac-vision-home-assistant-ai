@@ -662,9 +662,11 @@ function renderSettings() {
   $('settings-live-budget').value=String(budget);
   $('show-camera-names').checked=state.show_names!==false;
 }
-let speakerTarget=null, lanTarget=null;
+let speakerTarget=null, lanTarget=null, bootCheck=false;
 function resetLan(){
   lanTarget=null;
+  bootCheck=false;
+  $('lan-boot').hidden=true;
   $('lan-edit').hidden=$('speaker-aac').hidden=$('lan-check').hidden=$('lan-volume').disabled=true;
   $('lan-check-info').textContent='';
   $('lan-pause').hidden=$('speaker-measured').hidden=$('lan-pause-no').hidden=$('lan-pause-yes').hidden=true;
@@ -709,7 +711,7 @@ $('lan-check').addEventListener('click',async ()=>{
     if(cam!==selectedCam)return;
     $('lan-check-info').textContent='Voce LAN · '+d.message;
     $('speaker-measured').hidden=$('speaker-aac').hidden=!d.ready;
-    $('lan-pause').hidden=d.ready;
+    $('lan-pause').hidden=$('lan-boot').hidden=d.ready;
   }catch(e){if(cam===selectedCam)$('lan-check-info').textContent=e.message}
   finally{$('lan-check').disabled=false}
 });
@@ -786,9 +788,18 @@ $('speaker-check').addEventListener('click',async ()=>{
 });
 $('lan-pause').addEventListener('click',()=>{
   if(!selectedCam)return;
+  bootCheck=false;
   resetSpeakerChoice();
   $('lan-pause-no').hidden=$('lan-pause-yes').hidden=false;
   $('lan-check-info').textContent='Sospendere diretta, registrazione e AI su '+selectedCam.name+' per circa 10–20 secondi? La verifica non emette suoni.';
+  $('lan-pause-no').focus();
+});
+$('lan-boot').addEventListener('click',()=>{
+  if(!selectedCam)return;
+  bootCheck=true;
+  resetSpeakerChoice();
+  $('lan-pause-no').hidden=$('lan-pause-yes').hidden=false;
+  $('lan-check-info').textContent='Per '+selectedCam.name+' la pausa di diretta, AI e registrazione dura fino a 79 secondi. Subito dopo la conferma riavvia la camera da HA. EAC verifica la voce con silenzio digitale e riattiva i flussi automaticamente.';
   $('lan-pause-no').focus();
 });
 $('lan-pause-no').addEventListener('click',()=>{
@@ -798,10 +809,13 @@ $('lan-pause-no').addEventListener('click',()=>{
 $('lan-pause-yes').addEventListener('click',async ()=>{
   const cam=selectedCam;
   if(!cam)return;
-  $('lan-pause-no').hidden=$('lan-pause-yes').hidden=$('lan-pause').hidden=true;
-  $('lan-check-info').textContent='Verifica senza flussi in corso…';
+  const boot=bootCheck;
+  $('lan-pause-no').hidden=$('lan-pause-yes').hidden=$('lan-pause').hidden=$('lan-boot').hidden=true;
+  $('lan-check-info').textContent=boot?'Riavvia ora la camera da HA. Verifica automatica in corso…':'Verifica senza flussi in corso…';
   try{
-    const d=await request(camApi('speaker-pause',cam.id),{method:'POST',headers:{'X-EAC-Control':'speaker-pause'}});
+    const headers={'X-EAC-Control':'speaker-pause'};
+    if(boot)headers['X-EAC-Confirm']='voice-before-video';
+    const d=await request(camApi('speaker-pause',cam.id,boot?'mode=boot':''),{method:'POST',headers});
     if(cam===selectedCam)$('lan-check-info').textContent=d.message;
   }catch(e){if(cam===selectedCam)$('lan-check-info').textContent=e.message}
 });

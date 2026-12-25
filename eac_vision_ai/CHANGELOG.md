@@ -1,3 +1,7 @@
+## 0.2.66
+
+Se una camera rifiuta la voce, il pannello web offre una verifica silenziosa durante un riavvio manuale da Home Assistant. La pausa riguarda la sola camera selezionata e scade entro 79 secondi. EAC sospende anche le richieste HLS già aperte e non riavvia la telecamera autonomamente.
+
 ## 0.2.65
 
 Il lettore MP3 prepara le uscite prima di far partire il brano e mostra lo scarto tra i primi invii del server. I ritardi degli altoparlanti possono variare. Per le telecamere che rifiutano la voce locale viene verificata anche l’uscita ISAPI. Solo spuntando la casella per il singolo brano si può usare il cloud EZVIZ in caso di indisponibilità locale. Il collegamento sperimentale può comportare minore riservatezza, ritardi e brevi interruzioni al rinnovo delle chiamate. Le sirene mantengono i propri suoni.

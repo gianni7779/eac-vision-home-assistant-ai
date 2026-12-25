@@ -265,6 +265,7 @@ async def preview(request: web.Request) -> web.Response:
 
 async def snapshot(request: web.Request) -> web.Response:
     cid = cid_of(request)
+    check_video_allowed(vision(request),cid)
     if request.query.get("quick") == "1":
         image = await latest_preview(request, cid)
         if image is not None:
@@ -505,6 +506,9 @@ async def hls(request: web.Request) -> web.Response:
         session_id = request.query.get("id", "")
         if not re.fullmatch(r"[A-Za-z0-9]{8}", session_id):
             raise web.HTTPBadRequest(text="Sessione HLS non valida")
+        previous = HLS_STREAMS.get(session_id, "")
+        if previous:
+            check_video_allowed(v,previous.removeprefix("ai_"))
         query = {"id": session_id}
         if asset.startswith("segment") and request.query.get("n", "").isdigit():
             query["n"] = request.query["n"]
@@ -558,11 +562,11 @@ async def hls(request: web.Request) -> web.Response:
                         text = data.decode("utf-8")
                         if fix:
                             text = hevcfix.fix_codecs(text, fix)
-                            if not asset:
-                                for session in re.findall(r"id=([A-Za-z0-9]{8})", text):
-                                    HLS_STREAMS[session] = stream
-                                while len(HLS_STREAMS) > 200:
-                                    HLS_STREAMS.pop(next(iter(HLS_STREAMS)))
+                        if not asset:
+                            for session in re.findall(r"id=([A-Za-z0-9]{8})", text):
+                                HLS_STREAMS[session] = stream
+                            while len(HLS_STREAMS) > 200:
+                                HLS_STREAMS.pop(next(iter(HLS_STREAMS)))
                         data = rewrite_hls_playlist(text, v.client_key).encode("utf-8")
                     return web.Response(body=data, headers={"Content-Type": upstream.headers.get("Content-Type", "application/octet-stream")})
         except (aiohttp.ClientError, asyncio.TimeoutError) as exc:

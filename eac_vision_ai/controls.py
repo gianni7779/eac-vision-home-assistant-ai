@@ -796,14 +796,42 @@ class Controls:
                 and state(self.quick(cid)["siren"]) == "off"
                 and not getattr(getattr(self.v, "ai", None), "config", {}).get("zones_only", False))
 
-    async def pause_check(self, cid):
+    async def pause_check(self, cid, *, boot=False):
         # A manual, single-camera test. The normal recorder/AI loops release
         # their own processes. The deadline is independent of request lifetime.
         if self.v.speaker_pause or not self.test_allowed(cid) or not self.local_voice(cid):
             raise web.HTTPConflict(text="Prova non disponibile durante una chiamata o un allarme")
         stop = self.audio_test[cid] = threading.Event()
-        end = self.v.speaker_pause[cid] = time.monotonic()+14
+        begin = time.monotonic()
+        end = self.v.speaker_pause[cid] = begin + (79 if boot else 14)
+        origin = self.local_voice(cid)
         try:
+            if boot:
+                # The reboot remains a separate explicit HA action. A probe must
+                # never press a device button, change its settings or loop forever.
+                message = "La camera non è ancora raggiungibile"
+                for elapsed in (46, 61, 73):
+                    while time.monotonic() < begin + elapsed:
+                        if (stop.is_set() or self.v.states.get("input_boolean.eac_vision_solo_zone_ai",{}).get("state")!="off"
+                                or self.v.states.get("script.eac_vision_sirene",{}).get("state")!="off"
+                                or getattr(self.v.ai,"config",{}).get("zones_only",False)):
+                            return "Verifica annullata"
+                        await asyncio.sleep(.35)
+                    if (time.monotonic() > end-4 or stop.is_set() or self.local_voice(cid) != origin
+                            or self.v.states.get("input_boolean.eac_vision_solo_zone_ai",{}).get("state")!="off"):
+                        return "Verifica annullata"
+                    if cid in self.v.recorders or cid in self.v.ai.watchers:
+                        return "Verifica interrotta, EAC sta ancora usando la camera"
+                    try:
+                        async with asyncio.timeout(4.5):
+                            ready,message = await asyncio.to_thread(ezspeaker.check_talk,*origin)
+                    except TimeoutError:
+                        return "Tempo di risposta superato"
+                    if ready:
+                        return "Voce prima del video · "+message
+                    if "interruzione dopo" in message:
+                        break
+                return message
             active=[]
             while time.monotonic() < end-4:
                 if stop.is_set() or self.v.states.get("input_boolean.eac_vision_solo_zone_ai",{}).get("state")!="off":
@@ -1371,6 +1399,8 @@ async def audio_level(c: "Controls", cid: str, seconds: int = 15) -> float | Non
 
 
 async def audio_check(c: "Controls", cid: str) -> None:
+    if getattr(c.v,"speaker_pause",{}).get(cid,0)>time.monotonic():
+        return
     now = time.time()
     g = c.audio_guard.setdefault(cid, {"heard": now, "fixed_at": 0.0})
     level = await audio_level(c, cid)
@@ -1616,7 +1646,10 @@ def add_routes(app: web.Application, controls_of, cid_of, prefix: str = "/eacnvr
         if request.headers.get("X-EAC-Control") != "speaker-pause":
             raise web.HTTPForbidden(text="Usa il pulsante di verifica")
         cid,c = cid_of(request),controls_of(request)
-        msg = await asyncio.shield(c.pause_check(cid))
+        boot = request.query.get("mode") == "boot"
+        if boot and request.headers.get("X-EAC-Confirm") != "voice-before-video":
+            raise web.HTTPBadRequest(text="Conferma la pausa diagnostica al riavvio")
+        msg = await asyncio.shield(c.pause_check(cid, boot=boot))
         return web.json_response({"message":msg+" · pausa terminata"})
 
     async def speaker_test(request):

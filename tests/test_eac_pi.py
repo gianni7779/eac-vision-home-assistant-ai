@@ -854,6 +854,40 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
         finally:
             c.v.recorders.pop(cid,None)
 
+    async def test_manual_boot_check_is_bounded_and_stops_when_armed(self):
+        import controls, time
+        c, cid = self.vision.controls, self.cid
+        c.v.ai=SimpleNamespace(watchers={},config={})
+        c.test_allowed=lambda k:True
+        c.local_voice=lambda k:("local","MOCK01")
+        c.v.states["input_boolean.eac_vision_solo_zone_ai"]={"state":"off"}
+        c.v.states["script.eac_vision_sirene"]={"state":"off"}
+        with patch.object(c,"call") as call, patch.object(controls.ezspeaker,"check_talk") as talk:
+            probe=asyncio.create_task(c.pause_check(cid,boot=True))
+            await asyncio.sleep(.02)
+            self.assertLessEqual(c.v.speaker_pause[cid]-time.monotonic(),79)
+            self.assertEqual(list(c.v.speaker_pause),[cid])
+            c.v.states["input_boolean.eac_vision_solo_zone_ai"]["state"]="on"
+            self.assertIn("annullata",await asyncio.wait_for(probe,2))
+            self.assertFalse(c.v.speaker_pause)
+            self.assertFalse(c.audio_test)
+            call.assert_not_called()
+            talk.assert_not_called()
+        tick=[0.]
+        async def step(s):
+            tick[0]+=s
+        c.v.states["input_boolean.eac_vision_solo_zone_ai"]["state"]="off"
+        with patch.object(controls,"time",SimpleNamespace(monotonic=lambda:tick[0])), \
+                patch.object(controls.asyncio,"sleep",side_effect=step), \
+                patch.object(c,"call") as call, \
+                patch.object(controls.ezspeaker,"check_talk",return_value=(True,"silent")) as talk:
+            self.assertIn("silent",await c.pause_check(cid,boot=True))
+            self.assertGreaterEqual(tick[0],46)
+            talk.assert_called_once()
+            call.assert_not_called()
+            self.assertFalse(c.v.speaker_pause)
+            self.assertFalse(c.audio_test)
+
     def test_native_speaker_no_replay_after_first_write(self):
         import ezspeaker as ez
         from threading import Event
