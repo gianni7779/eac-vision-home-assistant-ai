@@ -592,6 +592,140 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(seen, ["speaker_" + cid])
         self.assertEqual(c.talk_dest[cid], "speaker_" + cid)
 
+    async def test_music_web_only_and_no_play_on_upload(self):
+        import music
+        c = self.vision.controls
+        p = c.music
+        url = "/api/mp3/"
+        headers = {"X-EAC-Control": "mp3"}
+        self.assertEqual((await self.lan.post(url+"begin?key="+self.vision.client_key,
+                                              headers=headers, json={"size":7})).status,405)
+        self.assertEqual((await self.ingress.post(url+"begin",json={"size":7})).status,403)
+        with patch.dict(os.environ, {"EAC_DEV":"0"}):
+            self.assertEqual((await self.ingress.get(url+"status")).status,401)
+            self.assertEqual((await self.ingress.post(url+"begin",headers=headers,json={"size":7})).status,401)
+        for bad in (0,-1,music.LIMIT+1,True,"abc"):
+            self.assertEqual((await self.ingress.post(url+"begin",headers=headers,json={"size":bad})).status,400)
+        first = await self.ingress.post(url+"begin",headers=headers,json={"size":7})
+        token = (await first.json())["id"]
+        headers.update({"X-EAC-Job":token,"Content-Type":"audio/mpeg"})
+        with patch.object(music,"encode",return_value=[b"frame"]) as prep, patch.object(c,"call") as call:
+            data = url+"data?offset=0"
+            self.assertEqual((await self.ingress.post(data,headers=headers,data=b"1234")).status,200)
+            self.assertEqual((await self.ingress.post(data,headers=headers,data=b"1234")).status,400)
+            self.assertEqual((await self.ingress.post(url+"play",headers=headers)).status,409)
+            self.assertEqual((await self.ingress.post(url+"data?offset=4",headers=headers,data=b"567")).status,200)
+            prep.assert_not_called()
+            file = p.file
+            await self.ingress.post(url+"stop",headers=headers)
+            self.assertTrue(file.closed)
+            self.assertEqual((await self.ingress.post(url+"play",headers=headers)).status,409)
+            self.assertFalse(p.active)
+            call.assert_not_called()
+
+    async def test_music_independent_delivery_without_alarm_or_replay(self):
+        import music
+        c = self.vision.controls
+        p = c.music
+        names = ["cam"+str(i) for i in range(7)]
+        c.v.configured = lambda: [(n,{"name":n}) for n in names]
+        c.local_voice = lambda n: (n,"MOCK001")
+        sent = []
+        def deliver(src,*args,**kw):
+            sent.append(src)
+            if src in names[:3]:
+                return "unopened","rifiutato"
+            if src == names[3]:
+                return "interrupted","interrotto"
+            kw["on_first"]()
+            return "sent","inviato"
+        with patch.object(music,"encode",return_value=[b"frame"]*2) as prep, \
+             patch.object(music.ezspeaker,"transmit",side_effect=deliver), \
+             patch.object(c,"probe_talk",return_value="") as probe, patch.object(c,"call") as call, \
+             patch.object(c,"start_tone") as tone:
+            p.reserve(1)
+            key = p.job
+            p.append(key,"0",b"A")
+            p.play(key)
+            with self.assertRaises(web.HTTPConflict):
+                p.play(key)
+            with self.assertRaises(web.HTTPConflict):
+                p.reserve(1)
+            await p.task
+            prep.assert_awaited_once()
+            self.assertCountEqual(sent,names)
+            self.assertCountEqual([c.args[0] for c in probe.await_args_list],names[:3])
+            self.assertEqual(p.channels[names[3]]["state"],"Invio interrotto")
+            self.assertIn("3 di 7",p.message)
+            self.assertFalse(c.voices)
+            self.assertIsNone(p.file)
+            call.assert_not_called()
+            tone.assert_not_called()
+
+    async def test_music_interrupted_by_alarm_never_restarts(self):
+        import music
+        import threading
+        c = self.vision.controls
+        p = c.music
+        c.v.configured = lambda: [(self.cid,{"name":"test"})]
+        c.local_voice = lambda cid: ("local","MOCK00")
+        c.quick = lambda cid: {"siren":"siren.front"}
+        started = threading.Event()
+        def transmit(src,serial,frames,gate,*args,**kwargs):
+            started.set()
+            gate.wait(2)
+            return "stopped","stop"
+        with patch.object(music,"encode",return_value=[b"mp3"]*100), \
+             patch.object(music.ezspeaker,"transmit",side_effect=transmit) as play, \
+             patch.object(c,"start_tone") as tone:
+            p.reserve(1)
+            p.append(p.job,"0",b"X")
+            p.play(p.job)
+            self.assertTrue(await asyncio.to_thread(started.wait,1))
+            c.siren_change("siren.front","off","on")
+            await asyncio.wait_for(p.task,1)
+            tone.assert_called_once_with(self.cid)
+            self.assertEqual(p.phase,"stopped")
+            self.assertFalse(c.voices)
+            self.assertTrue(p.gate.is_set())
+            play.assert_called_once()
+            with self.assertRaises(web.HTTPConflict):
+                p.play(p.job)
+            p.reserve(1)
+            c.interrupt_music()
+            self.assertIsNone(p.file)
+            c.v.states["script.eac_vision_sirene"]={"state":"on"}
+            with self.assertRaises(web.HTTPConflict):
+                p.reserve(1)
+
+    async def test_music_onvif_only_dedicated_path_and_manual_stop(self):
+        import music
+        c = self.vision.controls
+        p = c.music
+        c.v.configured=lambda:[(self.cid,{"name":"test"})]
+        c.local_voice=lambda cid: None
+        with patch.object(music,"encode",return_value=[b"frame"]*500), \
+             patch.object(c,"probe_talk",return_value="pcmu"), \
+             patch.object(c,"_speaker_command") as cmd:
+            for dest in (self.cid, "speaker_"+self.cid):
+                c.talk_dest[self.cid]=dest
+                p.reserve(1)
+                p.append(p.job,"0",b"A")
+                p.play(p.job)
+                if dest==self.cid:
+                    await p.task
+                    cmd.assert_not_awaited()
+                    continue
+                for i in range(100):
+                    if cmd.called: break
+                    await asyncio.sleep(.01)
+                p.stop()
+                await asyncio.wait_for(p.task,1)
+                self.assertEqual(cmd.await_count,2)
+                self.assertIn("track.aac",cmd.await_args_list[0].args[1])
+                self.assertEqual(cmd.await_args.args,(dest,""))
+                self.assertEqual(p.phase,"stopped")
+
     def test_camera_tone_detection_requires_alternation(self):
         import ezspeaker as ez
         samples=server.controls.alarm_wave(3)[44:]

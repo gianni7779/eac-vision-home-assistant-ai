@@ -226,6 +226,7 @@ class Controls:
         self._ptz: dict[str, asyncio.Task] = {}
         self._ptz_locks: dict[str, asyncio.Lock] = {}
         self.group_commands = asyncio.Lock()
+        self.music = None
         self._siren_restore: dict[str, list] = {}
         self.last_siren: dict[str, str] = {}
         self.audio_test = {}
@@ -578,6 +579,8 @@ class Controls:
         entity = self.quick(cid)["siren"]
         if not entity:
             raise web.HTTPNotFound(text="Sirena non disponibile per questa telecamera")
+        if on:
+            self.interrupt_music()
         mode_entity = self._alarm_sound_select(cid)
         pending = self._siren_restore.get(cid)       # [scadenza, modo precedente, task]
         if on and pending:
@@ -1007,6 +1010,10 @@ class Controls:
             if cid is None or cid == name:
                 stop.set()
 
+    def interrupt_music(self):
+        if self.music:
+            self.music.stop("MP3 interrotto per dare priorità all’antifurto.")
+
     def siren_change(self, entity: str, old: str, new: str) -> None:
         # Only react to real transitions, never to an HA startup or state restore.
         if old == new or not entity.startswith("siren."):
@@ -1019,6 +1026,7 @@ class Controls:
             if self.quick(cid)["siren"] != entity:
                 continue
             if new == "on":
+                self.interrupt_music()
                 if cid in self.audio_test:
                     if self.v.states.get("script.eac_vision_sirene", {}).get("state") != "on":
                         return
@@ -1407,6 +1415,7 @@ def add_routes(app: web.Application, controls_of, cid_of, prefix: str = "/eacnvr
         start = values == ["1"]
         script = "script.eac_vision_sirene"
         if start:
+            c.interrupt_music()
             c.speaker_stop_at = -10.0
         else:
             c.stop_tones()

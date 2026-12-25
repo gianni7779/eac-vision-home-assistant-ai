@@ -1,3 +1,7 @@
+## 0.2.64
+
+Dal pannello web o da Home Assistant si può scegliere un MP3 e inviarlo alle telecamere con un comando esplicito. Il lettore mostra lo stato di ogni uscita e permette di fermare la musica. L’antifurto ha la precedenza e mantiene i suoi suoni.
+
 ## 0.2.63
 
 La verifica locale usa una breve sequenza AAC di silenzio digitale per evitare sessioni vocali vuote. La pausa diagnostica manuale chiude anche i lettori della sola telecamera scelta e scade da sola. Se una chiamata viene rifiutata, il pannello segnala la fase del rifiuto. Il controllo della voce non viene eseguito automaticamente.

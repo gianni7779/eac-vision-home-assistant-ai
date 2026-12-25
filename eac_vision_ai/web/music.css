@@ -1,0 +1,39 @@
+#mp3-open { display:inline-flex; align-items:center; gap:7px; color:var(--cyan); font-weight:700; white-space:nowrap; }
+#mp3-open svg { width:18px; height:18px; }
+#mp3-open[data-busy="true"] { border-color:var(--green); color:var(--green); }
+#mp3-dialog { border:1px solid #335677; background:linear-gradient(150deg,#122c44,#081625 68%); box-shadow:0 24px 70px #0009; }
+#mp3-dialog .eyebrow { color:var(--cyan); font-size:.66rem; font-weight:750; letter-spacing:.14em; }
+#mp3-dialog h2 { font-size:1.45rem; }
+#mp3-pick { display:flex; text-align:left; width:100%; align-items:center; gap:14px; padding:16px; margin:18px 0 14px; border:1px dashed #43789a; border-radius:14px; background:#0b1c2f; }
+#mp3-pick:hover { border-color:var(--cyan); }
+#mp3-pick svg { flex:none; width:36px; height:36px; color:var(--cyan); }
+#mp3-pick span:first-of-type { min-width:0; flex:1; }
+#mp3-name { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#mp3-meta { display:block; margin-top:5px; font-size:.75rem; font-weight:450; color:var(--muted); }
+#mp3-browse { color:var(--cyan); font-size:.8rem; }
+#mp3-actions { display:grid; grid-template-columns:1.2fr 1fr; gap:10px; }
+#mp3-actions button { min-height:46px; font-weight:700; padding-inline:6px; }
+#mp3-actions button:disabled,#mp3-pick:disabled { opacity:.5; cursor:not-allowed; }
+#mp3-stop:enabled { color:#ffb6b6; border-color:#be5b6d; }
+#mp3-progress { margin:18px 0 0; width:100%; height:6px; accent-color:var(--cyan); }
+#mp3-status,.mp3-note { line-height:1.5; font-size:.82rem; }
+#mp3-status { margin:14px 0 0; }
+#mp3-list { list-style:none; margin:8px 0 0; padding:0; font-size:.77rem; }
+#mp3-list li { display:flex; gap:10px; justify-content:space-between; align-items:center; padding:8px 0; border-top:1px solid #8ccfff21; }
+#mp3-list span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#mp3-list strong { max-width:55%; flex:none; color:var(--muted); font-weight:550; text-align:right; }
+#mp3-list [data-kind=ok] { color:var(--green); }
+#mp3-list [data-kind=warn] { color:var(--warn); }
+.mp3-note { margin:16px 0 0; color:var(--muted); font-size:.76rem; }
+@media(max-width:980px) { #topbar .top-title { min-width:0; overflow:hidden; white-space:nowrap; } }
+@media(max-width:650px) {
+  #topbar { gap:5px; padding-inline:6px; overflow-x:auto; }
+  #topbar .top-title,#topbar .top-spacer { display:none; }
+  #topbar button { padding-inline:7px; font-size:.8rem; white-space:nowrap; }
+  #topbar #menu-button,#topbar #refresh-button { font-size:1.1rem; min-width:34px; }
+  #mp3-open { gap:4px; }
+  #mp3-open svg { width:15px; }
+  #mp3-dialog { padding:18px; }
+  #mp3-pick { gap:9px; padding:11px; }
+  #mp3-actions button { font-size:.8rem; }
+}

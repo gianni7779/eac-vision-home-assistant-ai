@@ -31,7 +31,7 @@ GO_API = "http://127.0.0.1:11984"
 GO_RTSP = "rtsp://127.0.0.1:18554"
 MAX_CAMERAS = 16
 APP_NAME = "EAC Vision AI Home Assistant"
-APP_VERSION = "0.2.63"
+APP_VERSION = "0.2.64"
 # Con l'orologio di arrivo un fotogramma viene registrato uno o due secondi dopo essere stato ripreso
 # (il nome del file è il secondo in cui si apre il segmento).
 ARRIVAL_LATENCY = 1
@@ -368,6 +368,9 @@ class Vision:
                             entity = data.get("entity_id")
                             if entity == "input_boolean.eac_vision_solo_zone_ai" and getattr(self, "ai", None):
                                 self.ai.zone_sync.set()
+                            if (entity == "script.eac_vision_sirene" and hasattr(self, "controls")
+                                    and (data.get("new_state") or {}).get("state") == "on"):
+                                self.controls.interrupt_music()
                             if entity and entity.startswith("siren.") and hasattr(self, "controls"):
                                 self.controls.siren_change(entity, (data.get("old_state") or {}).get("state"),
                                                            (data.get("new_state") or {}).get("state"))

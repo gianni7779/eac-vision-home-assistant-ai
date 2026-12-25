@@ -15,6 +15,7 @@ from aiohttp import WSMsgType, web
 
 from core import APP_NAME, APP_VERSION, FILE_RE, FFMPEG, HA_REST, HA_WS, GO_API, MAX_CAMERAS, Vision
 import controls
+import music
 from ai import VisionAI, hw_decode_args
 import hevcfix
 
@@ -938,6 +939,7 @@ def make_ingress(v: Vision) -> web.Application:
     app.router.add_post("/api/refresh", refresh)
     app.router.add_post("/api/cameras/{cid}", set_camera)
     app.router.add_get("/api/ezviz", ezviz_list)
+    music.register(app, v.controls)
     controls.add_routes(app, lambda r: vision(r).controls, cid_of, prefix="/api/cam")
     app.router.add_post("/api/storage", set_storage)
     app.router.add_post("/api/recordings/protection", set_recording_protection)
@@ -1021,6 +1023,7 @@ async def main() -> None:
         print("EAC Vision Home Assistant avviato: ingress 8099, client locali 8767", flush=True)
         await stopper.wait()
     finally:
+        await v.controls.music.close(None)
         tasks = [r.task for r in getattr(v, "tile_relays", {}).values()]
         for task in tasks:
             task.cancel()

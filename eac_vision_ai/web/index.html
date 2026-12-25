@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="web/style.css">
   <link rel="stylesheet" href="web/dashboard.css?v=44">
   <link rel="stylesheet" href="web/eac.css">
+  <link rel="stylesheet" href="web/music.css?v=64">
 </head>
 <body>
   <div id="nav-backdrop" hidden></div>
@@ -33,6 +34,9 @@
       <button id="menu-button" title="Menu" aria-label="Apri menu">☰</button>
       <div class="top-title"><strong id="page-title">Telecamere</strong><span id="top-subtitle">Vista Principale</span></div>
       <div class="top-spacer"></div>
+      <button id="mp3-open" type="button" aria-label="MP3 sulle telecamere" aria-haspopup="dialog">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M9 17V6l12-3v12M9 10l12-3"/><ellipse cx="6" cy="17.5" rx="3" ry="2.5"/><ellipse cx="18" cy="15.5" rx="3" ry="2.5"/></svg> MP3
+      </button>
       <button id="all-sirens" class="danger" type="button" aria-label="Sirene di tutte le telecamere">🚨 Sirene</button>
       <button id="reorder-button" type="button" aria-pressed="false" disabled>Sposta</button>
       <label id="live-budget-label">Live <select id="live-budget"><option value="4">4</option><option value="8">8</option><option value="16">16</option></select></label>
@@ -76,6 +80,26 @@
       <p id="app-version" class="version-note"></p>
     </section>
   </main>
+  <dialog id="mp3-dialog" aria-labelledby="mp3-heading">
+    <div class="dialog-heading">
+      <div><span class="eyebrow">TUTTE LE TELECAMERE</span><h2 id="mp3-heading">Riproduci MP3</h2></div>
+      <button type="button" id="mp3-close" aria-label="Chiudi lettore">×</button>
+    </div>
+    <input id="mp3-file" type="file" accept=".mp3,audio/mpeg" hidden>
+    <button id="mp3-pick" type="button">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2" aria-hidden="true"><path d="M3 10v4m4-8v12m5-15v18m5-13v8m4-6v4"/></svg>
+      <span><strong id="mp3-name">Scegli un file MP3</strong><small id="mp3-meta">Fino a 25 MB e 15 minuti</small></span>
+      <span id="mp3-browse">Sfoglia</span>
+    </button>
+    <div id="mp3-actions">
+      <button type="button" class="primary" id="mp3-play" disabled>▶ Riproduci MP3</button>
+      <button type="button" id="mp3-stop" disabled>■ Ferma MP3</button>
+    </div>
+    <progress id="mp3-progress" aria-label="Avanzamento MP3" hidden></progress>
+    <p id="mp3-status" role="status">Il file parte solo quando premi Riproduci MP3.</p>
+    <ul id="mp3-list" aria-label="Invio alle telecamere"></ul>
+    <p class="mp3-note">L’antifurto interrompe la musica e usa i suoni abituali. Il file viene eliminato dal server a fine riproduzione.</p>
+  </dialog>
   <dialog id="sirens-dialog" aria-labelledby="sirens-title">
     <form method="dialog">
       <div class="dialog-heading"><h2 id="sirens-title">Tutte le sirene</h2><button aria-label="Chiudi">×</button></div>
@@ -98,6 +122,7 @@
 <button id="speaker-aac" type="button" hidden>Prova voce EZVIZ LAN · 3 s</button>
 <button id="speaker-test" type="button" hidden>Prova ONVIF · 3 secondi</button><button type="button" class="danger" id="speaker-confirm" hidden>Conferma prova di 3 secondi</button><button type="button" id="speaker-cancel" hidden>Annulla prova</button><p class="muted" role="status" id="speaker-result"></p><div class="dialog-actions"><button type="submit" class="primary">Salva telecamera</button></div></form></dialog>
   <dialog id="camset-dialog" class="camset-dialog"><form method="dialog"><div class="dialog-heading"><div><span class="eyebrow">HOME ASSISTANT · EZVIZ E ONVIF</span><h2 id="camset-title">Impostazioni</h2></div><button id="camset-close" type="button" aria-label="Chiudi">×</button></div><p id="camset-hint" class="muted"></p><div id="camset-list" class="camset-list"></div></form></dialog><div id="toast" role="status" aria-live="polite"></div>
-  <script src="web/app.js?v=63" defer></script>
+  <script src="web/app.js?v=64" defer></script>
+  <script src="web/music.js?v=64" defer></script>
 </body>
 </html>
