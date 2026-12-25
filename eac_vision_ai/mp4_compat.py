@@ -408,12 +408,16 @@ class Mp4Compatibility:
         self.ffmpeg = ffmpeg
         self.max_bytes = max_bytes
         self.lock = asyncio.Lock()
+        self.checked = {}
 
     async def compatible_path(self, source: Path) -> Path:
         """Repair broken audio timelines and HEVC tags without decoding the video."""
         try:
             stat = await asyncio.to_thread(source.stat)
             identity = f"v3:{source}:{stat.st_size}:{stat.st_mtime_ns}".encode()
+            check = (identity, stat.st_dev, stat.st_ino, stat.st_ctime_ns)
+            if check in self.checked:
+                return source
             target = self.directory / (hashlib.sha256(identity).hexdigest() + ".mp4")
             if target.is_file():
                 return target
@@ -423,6 +427,9 @@ class Mp4Compatibility:
             # registrato con l'istante di arrivo (dalla 0.2.12): tempi regolari senza scatti né buchi nell'audio
             jitter = not timing and await asyncio.to_thread(jittery_timeline, source)
             if not apple_tag and not bad_audio_edit and not timing and not jitter:
+                if len(self.checked) >= 512:
+                    self.checked.pop(next(iter(self.checked)))
+                self.checked[check] = True
                 return source
             async with self.lock:
                 if target.is_file():

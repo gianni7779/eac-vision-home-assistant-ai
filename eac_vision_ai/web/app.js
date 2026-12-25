@@ -1130,13 +1130,14 @@ async function loadSegments() {
   recordingEvents=[];recordingNoise=[];$('timeline-events').replaceChildren();$('timeline-noise').replaceChildren();
   if(!cid||!day){showRecordingState('Nessuna registrazione disponibile. Controlla che la registrazione continua e il disco siano attivi.');return}
   try{
-    const [segments,events]=await Promise.all([
-      request('api/recordings/'+encodeURIComponent(cid)+'?day='+encodeURIComponent(day)),
-      request('api/ai/events?cam='+encodeURIComponent(cid)+'&day='+encodeURIComponent(day)).catch(()=>[])
-    ]);
+    const segments=await request('api/recordings/'+encodeURIComponent(cid)+'?day='+encodeURIComponent(day));
     if(token!==recordingLoad)return;
     recordingSegments=segments.filter(s=>!s.live&&Number(s.dur)>0).sort((a,b)=>clipClock(a)-clipClock(b));
-    recordingEvents=events;
+    recordingEvents=[];
+    request('api/ai/events?cam='+encodeURIComponent(cid)+'&day='+encodeURIComponent(day)).then(events=>{
+      if(token!==recordingLoad || page!=='recordings')return;
+      recordingEvents=events;renderRecordingTimeline();
+    }).catch(()=>{});
     if(!recordingSegments.length){showRecordingState(preferredRecordingSecond!=null?'Il video dell’evento è in preparazione…':'Nessuna registrazione completata in questo giorno.');if(preferredRecordingSecond!=null)scheduleEventRecordingRetry();return}
     renderRecordingTimeline();
     loadNoise();

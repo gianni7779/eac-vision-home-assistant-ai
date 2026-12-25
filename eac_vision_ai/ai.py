@@ -25,6 +25,7 @@ import onnxruntime as ort
 import aiohttp
 
 import core
+import centre
 from engine import Engine, reap, journal
 
 MODEL = Path(os.environ.get("EAC_AI_MODEL", "/opt/eac/ai/yolox_tiny.onnx"))
@@ -536,6 +537,7 @@ class VisionAI:
         if self.vision.token:
             self.tasks.append(asyncio.create_task(self.sync_zone_helper()))
             self.tasks.append(asyncio.create_task(self.guard(self.sync_sensors)))
+            self.tasks.append(asyncio.create_task(self.guard(lambda: centre.monitor(self))))
             self.tasks.append(asyncio.create_task(self.guard(self.dispatch_alerts)))
         for fn in (self.reconcile, self.cleanup, self.optimize_sources, self.diagnostics):
             self.tasks.append(asyncio.create_task(self.guard(fn)))
@@ -1076,7 +1078,9 @@ class VisionAI:
         cfg = self.cam_config(cid)
         shift = (-.1, 0, .1)[int(cfg["sensitivity"])]
         changed = False
-        zone = cfg.get("zone") if self.config["zones_only"] else None
+        zone = centre.zone(self, cfg)
+        if not centre.allowed(self, cid):
+            detections = []
         detections = prefer_people([d for d in detections if in_zone(zone, d)])
         # A detection over an event already running of another kind (the cat that
         # sometimes "looks like" a person) belongs to that event.
@@ -1211,7 +1215,7 @@ class VisionAI:
                  "label": label, "score": round(det["score"], 2), "start": at, "end": 0,
                  "box": [round(v, 4) for v in det["box"]]}
         x, y, w, h = det["box"]
-        zone = self.cam_config(cid).get("zone")
+        zone = centre.zone(self, self.cam_config(cid)) if self.config["zones_only"] else self.cam_config(cid).get("zone")
         event["in_zone"] = in_zone(zone, det) if zone else None
         image = frame.copy()
         color = {"persona": (0, 196, 255), "veicolo": (245, 169, 63), "animale": (100, 217, 76)}[label]
@@ -1453,8 +1457,8 @@ class VisionAI:
             available = (not stopping and self.config["enabled"] and cfg["detect"]
                          and rt.get("watching") and now - rt.get("last_infer", 0) < 30000)
             active = set()
-            zone = cfg.get("zone") if self.config["zones_only"] else None
-            if available:
+            zone = centre.zone(self, cfg)
+            if available and centre.allowed(self, cid):
                 for label, track in rt.get("tracks", {}).items():
                     event = track.get("event")
                     if (event and not event["end"] and cfg.get(label) and now - track["last"] <= 8000
@@ -1663,15 +1667,19 @@ class VisionAI:
         self.queued.pop(cid, None)
         self.focus.pop(cid, None)
 
-    def set_zones(self, active, from_ha=False):
+    def set_zones(self, active, from_ha=False, profile=None):
         if not isinstance(active, bool):
             raise ValueError("Stato zone non valido")
         previous = self.config["zones_only"]
-        if active != previous:
+        old = self.config.get("profile", "night")
+        new = (profile or "night") if active else "night"
+        if active != previous or (profile and old != new):
+            self.config["profile"] = new
             self.config["zones_only"] = active
             try:
                 self.save()
             except Exception:
+                self.config["profile"] = old
                 self.config["zones_only"] = previous
                 raise
             for cid in set(self.config["cams"]) | set(self.runtime):

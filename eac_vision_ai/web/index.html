@@ -34,6 +34,7 @@
       <button id="menu-button" title="Menu" aria-label="Apri menu">☰</button>
       <div class="top-title"><strong id="page-title">Telecamere</strong><span id="top-subtitle">Vista Principale</span></div>
       <div class="top-spacer"></div>
+      <button type="button" aria-label="Centrale" title="Centrale" onclick="location.assign((location.pathname.endsWith('/')?location.pathname:location.pathname+'/')+'api/centro')" style="padding:6px;min-width:32px">◈</button>
       <button id="mp3-open" type="button" aria-label="MP3 sulle telecamere" aria-haspopup="dialog">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M9 17V6l12-3v12M9 10l12-3"/><ellipse cx="6" cy="17.5" rx="3" ry="2.5"/><ellipse cx="18" cy="15.5" rx="3" ry="2.5"/></svg> MP3
       </button>

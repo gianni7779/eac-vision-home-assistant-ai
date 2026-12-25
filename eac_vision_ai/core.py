@@ -31,7 +31,7 @@ GO_API = "http://127.0.0.1:11984"
 GO_RTSP = "rtsp://127.0.0.1:18554"
 MAX_CAMERAS = 16
 APP_NAME = "EAC Vision AI Home Assistant"
-APP_VERSION = "0.2.69"
+APP_VERSION = "0.2.70"
 # Con l'orologio di arrivo un fotogramma viene registrato uno o due secondi dopo essere stato ripreso
 # (il nome del file è il secondo in cui si apre il segmento).
 ARRIVAL_LATENCY = 1
@@ -625,6 +625,8 @@ class Vision:
                 if self.last_clip.get(cid, (0, ""))[1] == name:
                     continue
                 self.last_clip[cid] = (time.monotonic(), name)
+                import centre
+                centre.measured(self, cid, folder.parent, name)
                 self.record_errors.pop(cid, None)
                 if cid not in self.record_fallback:
                     self.record_failures.pop(cid, None)
@@ -786,6 +788,34 @@ class Vision:
                            and (not day or e.name.startswith(day)) and e.is_file(follow_symlinks=False)),
                           key=lambda p: p.name)
 
+    def archive_index(self, cid):
+        """Read-only playback index. Cleanup and watchdogs always use fresh scans."""
+        root = self.storage_root(require_space=False)
+        if cid not in self.config["cameras"] or not root:
+            return {}, frozenset()
+        folder = root / cid
+        try:
+            if folder.is_symlink() or not folder.is_dir():
+                return {}, frozenset()
+            stamp = folder.stat()
+            key = (folder, stamp.st_dev, stamp.st_ino, stamp.st_mtime_ns, stamp.st_ctime_ns, cid in self.recorders)
+            cache = vars(self).setdefault("_playback_index", {})
+            prev = cache.get(cid)
+            if prev and prev[0] == key and time.monotonic()-prev[1] < 5:
+                return prev[2]
+            files = self.completed_recording_files(cid)
+            days = {"": files}
+            for p in files:
+                days.setdefault(p.name[:10], []).append(p)
+            data = days, frozenset(files)
+            cache[cid] = key, time.monotonic(), data
+            return data
+        except OSError:
+            return {}, frozenset()
+
+    def playable(self, cid, path):
+        return path in self.archive_index(cid)[1] and path.is_file() and not path.is_symlink()
+
     def completed_recording_files(self, cid: str, day: str = "") -> list[Path]:
         files = self.recording_files(cid)
         # Only the newest file of an active recorder can still lack the MP4 index.
@@ -834,7 +864,7 @@ class Vision:
         return self.manual_latency_needed
 
     def segments(self, cid: str, day: str = "") -> list[dict]:
-        files = self.completed_recording_files(cid, day)
+        files = self.archive_index(cid)[0].get(day, [])
         result = []
         for idx, path in enumerate(files):
             try:
@@ -854,7 +884,7 @@ class Vision:
         return result
 
     def days(self, cid: str) -> list[dict]:
-        return [{"day": day} for day in sorted({p.name[:10] for p in self.completed_recording_files(cid)}, reverse=True)]
+        return [{"day": day} for day in sorted((day for day in self.archive_index(cid)[0] if day), reverse=True)]
 
     def recorded_audio(self, cid: str) -> bool | None:
         """Check that a completed file contains audio samples, at most every five minutes."""

@@ -15,6 +15,7 @@ from aiohttp import WSMsgType, web
 
 from core import APP_NAME, APP_VERSION, FILE_RE, FFMPEG, HA_REST, HA_WS, GO_API, MAX_CAMERAS, Vision
 import controls
+import centre
 import music
 from ai import VisionAI, hw_decode_args
 import hevcfix
@@ -78,7 +79,11 @@ async def client_auth(request: web.Request, handler):
         response = await handler(request)
     else:
         key = request.query.get("key", "")
-        if not secrets.compare_digest(key, vision(request).client_key):
+        user = centre.member(getattr(vision(request), "ai", None), key)
+        if user:
+            request["member"] = user
+        if not (secrets.compare_digest(key.encode(), vision(request).client_key.encode()) or
+                (user and centre.permits(user, request.path, request.method))):
             response = web.Response(status=403, text="Codice di accesso errato")
         else:
             try:
@@ -419,7 +424,7 @@ async def recording_file(request: web.Request) -> web.FileResponse:
     path = root / cid / filename
     if not path.is_file() or path.is_symlink():
         raise web.HTTPNotFound(text="Registrazione non trovata")
-    if path not in v.completed_recording_files(cid, filename[:10]):
+    if not await asyncio.to_thread(v.playable, cid, path):
         raise web.HTTPNotFound(text="Registrazione ancora in corso")
     # Correggi prima la timeline: anche il convertitore H.264 deve ricevere
     # fotogrammi con timestamp riproducibili.
@@ -438,7 +443,7 @@ async def recordings(request: web.Request) -> web.Response:
     day = request.query.get("day", "")
     if day and not DAY_RE.fullmatch(day):
         raise web.HTTPBadRequest(text="Giorno non valido")
-    return web.json_response(vision(request).segments(cid, day))
+    return web.json_response(await asyncio.to_thread(vision(request).segments, cid, day))
 
 
 async def recording_noise(request: web.Request) -> web.Response:
@@ -450,7 +455,7 @@ async def recording_noise(request: web.Request) -> web.Response:
 
 
 async def recording_days(request: web.Request) -> web.Response:
-    return web.json_response(vision(request).days(cid_of(request)))
+    return web.json_response(await asyncio.to_thread(vision(request).days, cid_of(request)))
 
 
 async def nvr_info(request: web.Request) -> web.Response:
@@ -570,7 +575,7 @@ async def hls(request: web.Request) -> web.Response:
                                 HLS_STREAMS[session] = stream
                             while len(HLS_STREAMS) > 200:
                                 HLS_STREAMS.pop(next(iter(HLS_STREAMS)))
-                        data = rewrite_hls_playlist(text, v.client_key).encode("utf-8")
+                        data = rewrite_hls_playlist(text, request.query.get("key",v.client_key)).encode("utf-8")
                     return web.Response(body=data, headers={"Content-Type": upstream.headers.get("Content-Type", "application/octet-stream")})
         except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
             if attempt + 1 == attempts:
@@ -891,7 +896,7 @@ async def ai_events(request: web.Request) -> web.Response:
     if "day" in request.query:
         try:
             detector = ai_of(request)
-            items = detector.day_events(request.query["day"], cam, label)
+            items = await asyncio.to_thread(detector.day_events, request.query["day"], cam, label)
             return web.json_response([e for e in items if detector.zone_event(e)] if zones else items)
         except ValueError as exc:
             raise web.HTTPBadRequest(text=str(exc)) from exc
@@ -947,6 +952,7 @@ def make_ingress(v: Vision) -> web.Application:
     app.router.add_post("/api/cameras/{cid}", set_camera)
     app.router.add_get("/api/ezviz", ezviz_list)
     music.register(app, v.controls)
+    centre.register(app, ai_of)
     controls.add_routes(app, lambda r: vision(r).controls, cid_of, prefix="/api/cam")
     app.router.add_post("/api/storage", set_storage)
     app.router.add_post("/api/recordings/protection", set_recording_protection)
@@ -978,6 +984,7 @@ def make_lan(v: Vision) -> web.Application:
     if not hasattr(v, "controls"):
         v.controls = controls.Controls(v, HA_REST, HA_WS, GO_API)
     music.register(app, v.controls, lan=True)
+    centre.register(app, ai_of, lan=True)
     app.router.add_get("/eacnvr/info", nvr_info)
     app.router.add_get("/eacnvr/cameras", nvr_cameras)
     app.router.add_get("/eacnvr/views", nvr_views)

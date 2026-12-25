@@ -1,3 +1,9 @@
+## 0.2.70
+
+La Centrale mostra registrazioni, audio e ultima analisi. Aree, accessi revocabili, quattro profili antifurto e ricerca per giorno e tipo. Solo zone continua ad attivare Notte. Gli avvisi di guasto persistenti compaiono nella campanella. Le app compatibili possono scaricare i pacchetti preparati dall’amministratore.
+
+Archivio con indice temporaneo invalidato a ogni variazione della cartella. Video e rilevamenti si caricano separatamente. Nessun nuovo modello sul registratore.
+
 ## 0.2.69
 
 Libreria MP3 condivisa tra web, telefoni, tablet e PC. I brani salvati restano sul server dopo il riavvio. La riproduzione parte solo su richiesta, controlla il volume delle camere compatibili e lascia la precedenza all'antifurto. Limiti di 25 MB e 15 minuti per brano, 100 file e 500 MB totali.
