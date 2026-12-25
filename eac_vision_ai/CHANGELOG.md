@@ -1,3 +1,7 @@
+## 0.2.71
+
+Indice delle registrazioni più compatto, lettura degli orari in un solo passaggio e barra web alleggerita. Conservazione e formati video invariati.
+
 ## 0.2.70
 
 La Centrale mostra registrazioni, audio e ultima analisi. Aree, accessi revocabili, quattro profili antifurto e ricerca per giorno e tipo. Solo zone continua ad attivare Notte. Gli avvisi di guasto persistenti compaiono nella campanella. Le app compatibili possono scaricare i pacchetti preparati dall’amministratore.

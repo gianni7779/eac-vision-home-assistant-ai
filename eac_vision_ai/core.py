@@ -31,7 +31,7 @@ GO_API = "http://127.0.0.1:11984"
 GO_RTSP = "rtsp://127.0.0.1:18554"
 MAX_CAMERAS = 16
 APP_NAME = "EAC Vision AI Home Assistant"
-APP_VERSION = "0.2.70"
+APP_VERSION = "0.2.71"
 # Con l'orologio di arrivo un fotogramma viene registrato uno o due secondi dopo essere stato ripreso
 # (il nome del file è il secondo in cui si apre il segmento).
 ARRIVAL_LATENCY = 1
@@ -788,9 +788,9 @@ class Vision:
                            and (not day or e.name.startswith(day)) and e.is_file(follow_symlinks=False)),
                           key=lambda p: p.name)
 
-    def archive_index(self, cid):
+    def archive_index(self, cid, root=None):
         """Read-only playback index. Cleanup and watchdogs always use fresh scans."""
-        root = self.storage_root(require_space=False)
+        root = root or self.storage_root(require_space=False)
         if cid not in self.config["cameras"] or not root:
             return {}, frozenset()
         folder = root / cid
@@ -801,20 +801,26 @@ class Vision:
             key = (folder, stamp.st_dev, stamp.st_ino, stamp.st_mtime_ns, stamp.st_ctime_ns, cid in self.recorders)
             cache = vars(self).setdefault("_playback_index", {})
             prev = cache.get(cid)
-            if prev and prev[0] == key and time.monotonic()-prev[1] < 5:
+            if prev and prev[0] == key and time.monotonic()-prev[1] < 25:
                 return prev[2]
-            files = self.completed_recording_files(cid)
-            days = {"": files}
-            for p in files:
-                days.setdefault(p.name[:10], []).append(p)
-            data = days, frozenset(files)
+            with os.scandir(folder) as entries:
+                names = sorted(e.name for e in entries if FILE_RE.fullmatch(e.name)
+                               and e.is_file(follow_symlinks=False))
+            if key[-1] and names:
+                names.pop()
+            days = {"": names}
+            for name in names:
+                days.setdefault(name[:10], []).append(name)
+            data = days, frozenset(names)
             cache[cid] = key, time.monotonic(), data
             return data
         except OSError:
             return {}, frozenset()
 
     def playable(self, cid, path):
-        return path in self.archive_index(cid)[1] and path.is_file() and not path.is_symlink()
+        root = self.storage_root(require_space=False)
+        return bool(root and path.parent == root/cid and not path.parent.is_symlink()
+                    and path.name in self.archive_index(cid,root)[1] and path.is_file() and not path.is_symlink())
 
     def completed_recording_files(self, cid: str, day: str = "") -> list[Path]:
         files = self.recording_files(cid)
@@ -823,25 +829,27 @@ class Vision:
             files = files[:-1]
         return [path for path in files if not day or path.name.startswith(day)]
 
-    def arrival_clock_start(self, cid: str) -> float:
+    def arrival_clock_start(self, cid: str, names=None, folder=None) -> float:
         """Orario del primo file registrato con l'orologio di arrivo (dalla 0.2.12). Da lì in poi i
         fotogrammi arrivano uno o due secondi dopo essere stati ripresi, sempre: la correzione è fissa.
         Si cerca una volta sola per telecamera (i file sono in ordine di tempo: basta una ricerca binaria)."""
         since = self.arrival_clock_since.get(cid)
         if since is not None and since != float("inf"):
             return since
-        files = self.completed_recording_files(cid)   # il file ancora aperto non ha ancora l'indice MP4
+        files = names if names is not None else self.completed_recording_files(cid)
+        def file_at(i):
+            return folder / files[i] if names is not None else files[i]
         if since is None or self.arrival_clock_files.get(cid) != len(files):
             since = float("inf")
-            if files and arrival_clock_file(files[-1]):
+            if files and arrival_clock_file(file_at(-1)):
                 low, high = 0, len(files) - 1
                 while low < high:
                     middle = (low + high) // 2
-                    if arrival_clock_file(files[middle]):
+                    if arrival_clock_file(file_at(middle)):
                         high = middle
                     else:
                         low = middle + 1
-                since = datetime.strptime(files[low].stem, "%Y-%m-%d_%H-%M-%S").timestamp()
+                since = datetime.strptime(file_at(low).stem, "%Y-%m-%d_%H-%M-%S").timestamp()
             self.arrival_clock_since[cid] = since
             self.arrival_clock_files[cid] = len(files)
         return since
@@ -864,22 +872,36 @@ class Vision:
         return self.manual_latency_needed
 
     def segments(self, cid: str, day: str = "") -> list[dict]:
-        files = self.archive_index(cid)[0].get(day, [])
-        result = []
-        for idx, path in enumerate(files):
+        root = self.storage_root(require_space=False)
+        if not root:
+            return []
+        index = self.archive_index(cid,root)[0]
+        names = index.get(day, [])
+        if not names:
+            return []
+        folder = root / cid
+        since = self.arrival_clock_start(cid,index[""],folder)
+        old = int(self.config.get("latency",0) or 0)
+        prefix = "/eacnvr/file?cam=" + cid + "&name="
+        def parse(name):
             try:
-                start = datetime.strptime(path.stem, "%Y-%m-%d_%H-%M-%S").timestamp()
-                next_start = (datetime.strptime(files[idx + 1].stem, "%Y-%m-%d_%H-%M-%S").timestamp()
-                              if idx + 1 < len(files) else path.stat().st_mtime)
-                elapsed = next_start - start
-                if elapsed > 600:
-                    elapsed = path.stat().st_mtime - start
-                dur = max(1, min(600, elapsed))
-                # l'orario mostrato alle app = quando la telecamera ha visto quei fotogrammi
-                start -= self.recorded_latency(cid, start)
-                result.append({"start": start, "dur": dur, "name": path.name,
-                               "url": "/eacnvr/file?cam=" + cid + "&name=" + path.name, "live": False})
-            except (OSError, ValueError):
+                return datetime.fromisoformat(name[:10]+"T"+name[11:19].replace("-",":")).timestamp()
+            except (ValueError,OverflowError,OSError):
+                return None
+        times = list(map(parse,names))
+        result = []
+        for i,name in enumerate(names):
+            try:
+                start = times[i]
+                if start is None:
+                    continue
+                next_start = times[i+1] if i+1<len(names) else None
+                if next_start is None or next_start-start>600:
+                    next_start = (folder/name).stat().st_mtime
+                duration = max(1,min(600,next_start-start))
+                start -= ARRIVAL_LATENCY if start >= since else old
+                result.append({"start":start,"dur":duration,"name":name,"url":prefix+name,"live":False})
+            except (OSError,ValueError):
                 continue
         return result
 

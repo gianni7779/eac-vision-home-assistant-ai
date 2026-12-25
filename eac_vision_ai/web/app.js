@@ -964,9 +964,16 @@ function renderRecordingTimeline() {
   const hours=$('record-hours');hours.replaceChildren();
   const ticks=$('timeline-ticks');ticks.replaceChildren();
   for(let hour=0;hour<=24;hour+=3){const tick=document.createElement('span');tick.textContent=String(hour).padStart(2,'0')+':00';ticks.append(tick)}
+  // Una sola barra per ogni intervallo contiguo, senza coprire i buchi.
+  const ranges=[];
   for(const segment of recordingSegments){
     const start=clipClock(segment),end=Math.min(86400,start+Number(segment.dur||0));
     if(end<=start)continue;
+    const prev=ranges[ranges.length-1];
+    if(prev && start<=prev.end)prev.end=Math.max(prev.end,end);
+    else ranges.push({start,end});
+  }
+  for(const {start,end} of ranges){
     const bar=document.createElement('span');bar.className='timeline-span';
     bar.style.left=(start/86400*100)+'%';bar.style.width=((end-start)/86400*100)+'%';coverage.append(bar);
   }
@@ -983,7 +990,7 @@ function renderRecordingTimeline() {
   for(let hour=0;hour<24;hour++){
     const button=document.createElement('button');button.type='button';button.className='hour-button';
     button.dataset.hour=String(hour);button.textContent=String(hour).padStart(2,'0')+':00';
-    const available=recordingSegments.some(s=>clipClock(s)<(hour+1)*3600&&clipClock(s)+s.dur>hour*3600);
+    const available=ranges.some(s=>s.start<(hour+1)*3600&&s.end>hour*3600);
     button.disabled=!available;
     if(available){button.classList.add('available');button.setAttribute('aria-label','Riproduci dalle '+button.textContent);button.addEventListener('click',()=>seekRecording(hour*3600))}
     hours.append(button);

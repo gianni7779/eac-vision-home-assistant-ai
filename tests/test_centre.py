@@ -75,15 +75,23 @@ class Centre(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(files[-2],v.completed_recording_files(c,'2026-12-07'))
             baseline=time.perf_counter()-t
             t=time.perf_counter()
-            with patch.object(v,'recording_files',wraps=v.recording_files) as scan:
+            with patch.object(core.os,'scandir',wraps=core.os.scandir) as scan:
                 for _ in range(12):
                     self.assertTrue(v.playable(c,files[-2]))
                     self.assertFalse(v.playable(c,files[-1]))
                 self.assertEqual(scan.call_count,1)
             print('Playback 2016 files / 12 reads, ms',round(1000*baseline,2),round(1000*(time.perf_counter()-t),2))
+            with patch.object(core,'arrival_clock_file',return_value=False), patch.object(v,'completed_recording_files',side_effect=AssertionError):
+                self.assertEqual(len(v.segments(c,'2026-12-07')),287)
+                self.assertEqual(v.days(c)[0]['day'],'2026-12-07')
+            future=folder/'2026-12-08_00-00-00.mp4'
+            future.touch()
+            v._playback_index.clear()
+            self.assertTrue(v.playable(c,files[-1]))
+            self.assertFalse(v.playable(c,future))
             files[-2].unlink()
             self.assertFalse(v.playable(c,files[-2]))
-            self.assertFalse(v.playable(c,files[-1]))
+            self.assertFalse(v.playable(c,future))
         finally:
             v.recorders.pop(c,None)
 del _Fixture
