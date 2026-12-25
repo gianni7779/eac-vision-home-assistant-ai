@@ -905,6 +905,11 @@ class Controls:
                         if other:
                             dest = other
                             codec = await self._speaker_codec(dest)
+                    if not codec and self.speaker_reason.get(dest) not in ("access","timeout"):
+                        other = "speaker_isapi_" + cid
+                        codec = await self.isapi_speaker(cid, other)
+                        if codec:
+                            dest = other
                     if codec:
                         self.talk_dest[cid] = dest
                     else:
@@ -925,6 +930,64 @@ class Controls:
                         return codec
         self._talk_cache[cid] = (time.monotonic() - 90, "")
         return ""
+
+    async def isapi_speaker(self, cid, dest):
+        """Check only the existing camera and HTTP service. Never open a call here."""
+        self.speaker_reason[dest] = "unavailable"
+        source = getattr(self.v, "sources", {}).get(cid, "")
+        try:
+            uri = urlsplit(source)
+            if (not self.v.session or uri.scheme != "onvif" or not uri.hostname
+                    or not uri.username or not uri.password or dest != "speaker_isapi_" + cid):
+                return ""
+            ip = ip_address(uri.hostname)
+            if (ip.version != 4 or not ip.is_private or ip.is_loopback or ip.is_link_local
+                    or ip.is_unspecified or ip.is_multicast):
+                return ""
+            host = f"{ip}:{uri.port or 80}"
+            user, password = unquote(uri.username), unquote(uri.password)
+            auth = aiohttp.DigestAuthMiddleware(user, password)
+            async with asyncio.timeout(3), aiohttp.ClientSession(middlewares=(auth,), trust_env=False) as session:
+                url = "http://" + host + "/ISAPI/System/TwoWayAudio/channels"
+                async with session.get(url, allow_redirects=False) as res:
+                    if res.status != 200:
+                        self.speaker_reason[dest] = "http_" + str(res.status)
+                        return ""
+                    body = bytearray()
+                    async for block in res.content.iter_chunked(4096):
+                        body.extend(block)
+                        if len(body) > 32768:
+                            return ""
+            codec = self.isapi_codec(body)
+            if not codec:
+                self.speaker_reason[dest] = "no_output"
+                return ""
+            if self.v.sources.get(cid) != source:
+                return ""
+            # Register a separate audio sink on the private relay. Do not reconnect video.
+            alias = f"isapi://{quote(user,safe='')}:{quote(password,safe='')}@{host}/"
+            async with asyncio.timeout(2), self.v.session.put(self.go_api + "/api/streams",
+                    params={"name":dest,"src":alias}) as reply:
+                if reply.status in (200, 201, 204):
+                    self.speaker_reason[dest] = "ready"
+                    return codec
+        except (ValueError, AttributeError, OSError, aiohttp.ClientError, TimeoutError):
+            pass
+        return ""
+
+    @staticmethod
+    def isapi_codec(body):
+        if not body or b"<!DOCTYPE" in body.upper() or b"\x00" in body:
+            return ""
+        try:
+            xml = ET.fromstring(body)
+        except ET.ParseError:
+            return ""
+        rows = xml.findall("{*}TwoWayAudioChannel")
+        if (len(rows) != 1 or rows[0].findtext("{*}id") != "1" or
+                rows[0].findtext("{*}enabled") in ("false","0")):
+            return ""
+        return {"G.711ulaw":"pcmu","G.711alaw":"pcma"}.get(rows[0].findtext("{*}audioCompressionType"), "")
 
     async def secondary_speaker(self, cid):
         # Reuse only the profile that the same camera advertised to the AI.
@@ -1062,7 +1125,7 @@ class Controls:
                     params={"src": dest}) as r:
                 body = await r.json(content_type=None) if r.status == 200 else {}
             return sum(int(sender.get("packets", 0))
-                       for con in body.get("consumers") or [] if con.get("format_name") == "rtsp"
+                       for con in body.get("consumers") or [] if con.get("format_name") in ("rtsp","isapi")
                        for sender in con.get("senders") or []
                        if (sender.get("codec") or {}).get("codec_type") == "audio" and sender.get("bytes", 0))
         except (TimeoutError, aiohttp.ClientError, AttributeError, TypeError, ValueError):
@@ -1509,7 +1572,9 @@ def add_routes(app: web.Application, controls_of, cid_of, prefix: str = "/eacnvr
         if c.talk_dest.get(cid) == "speaker_sub_" + cid and codec:
             result["secondary"] = True
         if not codec:
-            result["channels"] = [c.speaker_reason.get(k + cid) for k in ("speaker_", "speaker_sub_")]
+            result["channels"] = [c.speaker_reason.get(k + cid) for k in ("speaker_", "speaker_sub_", "speaker_isapi_")]
+        if c.talk_dest.get(cid) == "speaker_isapi_" + cid and codec:
+            result["isapi"] = True
         return web.json_response(result)
 
     async def local_speaker(request):

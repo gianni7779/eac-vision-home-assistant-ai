@@ -1,3 +1,7 @@
+## 0.2.65
+
+Il lettore MP3 prepara le uscite prima di far partire il brano e mostra lo scarto tra i primi invii del server. I ritardi degli altoparlanti possono variare. Per le telecamere che rifiutano la voce locale viene verificata anche l’uscita ISAPI. Solo spuntando la casella per il singolo brano si può usare il cloud EZVIZ in caso di indisponibilità locale. Il collegamento sperimentale può comportare minore riservatezza, ritardi e brevi interruzioni al rinnovo delle chiamate. Le sirene mantengono i propri suoni.
+
 ## 0.2.64
 
 Dal pannello web o da Home Assistant si può scegliere un MP3 e inviarlo alle telecamere con un comando esplicito. Il lettore mostra lo stato di ogni uscita e permette di fermare la musica. L’antifurto ha la precedenza e mantiene i suoi suoni.

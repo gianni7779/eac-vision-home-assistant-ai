@@ -754,7 +754,11 @@ $('speaker-check').addEventListener('click',async ()=>{
     if(d.secondary)items.push('Profilo secondario');
     const why={access:'accesso rifiutato',timeout:'tempo scaduto',busy:'occupato',describe:'descrizione RTSP rifiutata',
       missing:'sorgente mancante',no_output:'uscita non offerta dalla camera',unavailable:'collegamento non disponibile'};
-    (d.channels||[]).forEach((k,i)=>{if(why[k])items.push((i?'Secondario, ':'Principale, ')+why[k])});
+    (d.channels||[]).forEach((k,i)=>{
+      const reason=why[k]||(/^http_\d{3}$/.test(k)?'HTTP '+k.slice(5):'');
+      if(reason) items.push(['Principale, ','Secondario, ','ISAPI, '][i]+reason);
+    });
+    if(d.isapi)items.push('Uscita audio ISAPI');
     if(d.cloud?.mode!=null)items.push(d.cloud.mode===0?'Interfono':'Chiamata vocale');
     if(d.cloud?.voice!=null)items.push('Avviso EZVIZ '+d.cloud.voice+' su 100');
     if(d.cloud?.talk!=null)items.push('Voce EZVIZ '+d.cloud.talk+' su 100');

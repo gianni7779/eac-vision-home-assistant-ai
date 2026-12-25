@@ -14,7 +14,7 @@ RUN echo '20b46c6910734cb05ecefb234066f36868ff19b42ba1418a7a32e13a3e035712  /usr
 COPY ai/yolox_tiny.onnx /opt/eac/ai/yolox_tiny.onnx
 COPY ai/LICENSE-YOLOX.txt /opt/eac/ai/LICENSE-YOLOX.txt
 RUN pip install --no-cache-dir --only-binary=:all: pyezvizapi==2.9.1
-COPY ezspeaker.py engine.py server.py core.py ai.py backfill.py resume_backfill.py noise.py mp4_compat.py hevcfix.py controls.py music.py /opt/eac/
+COPY ezspeaker.py engine.py server.py core.py ai.py backfill.py resume_backfill.py noise.py mp4_compat.py hevcfix.py controls.py music.py music_cloud.py /opt/eac/
 COPY web/ /opt/eac/web/
 COPY run.sh /run.sh
 RUN chmod 755 /run.sh

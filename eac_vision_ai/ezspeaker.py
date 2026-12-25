@@ -176,7 +176,7 @@ def check_talk(source, serial):
         return False,talk_error(exc)
 
 
-def transmit(source, serial, frames, stop, deadline, *, retry=False, on_first=None):
+def transmit(source, serial, frames, stop, deadline, *, retry=False, on_first=None, group_send=None):
     """One thread owns one call. A frame attempted is never safe to re-send.
     Returns (outcome, diagnostic). Only 'unopened' permits a different route.
     """
@@ -192,6 +192,10 @@ def transmit(source, serial, frames, stop, deadline, *, retry=False, on_first=No
             if client is None:
                 return "unopened", "EZVIZ LAN non disponibile"
             with client.open_talk(voice_channel=1, timeout=3., duration_seconds=max(70., deadline-time.monotonic())) as channel:
+                if group_send is not None:
+                    # The group owns its pre-roll and pacing. Never retry a partially played track.
+                    attempted = True
+                    return group_send(channel.send_audio)
                 start = time.monotonic()
                 for frame in frames:
                     if stop.is_set() or time.monotonic() >= deadline:

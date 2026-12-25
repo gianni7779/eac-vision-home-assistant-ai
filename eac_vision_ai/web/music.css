@@ -11,6 +11,9 @@
 #mp3-name { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 #mp3-meta { display:block; margin-top:5px; font-size:.75rem; font-weight:450; color:var(--muted); }
 #mp3-browse { color:var(--cyan); font-size:.8rem; }
+.mp3-cloud { display:flex; align-items:flex-start; gap:10px; margin:4px 0 16px; font-size:.86rem; cursor:pointer; }
+#mp3-cloud { width:18px; height:18px; flex:none; margin:0; accent-color:var(--cyan); }
+.mp3-cloud small { display:block; font-size:.74rem; margin-top:4px; color:var(--muted); line-height:1.4; }
 #mp3-actions { display:grid; grid-template-columns:1.2fr 1fr; gap:10px; }
 #mp3-actions button { min-height:46px; font-weight:700; padding-inline:6px; }
 #mp3-actions button:disabled,#mp3-pick:disabled { opacity:.5; cursor:not-allowed; }

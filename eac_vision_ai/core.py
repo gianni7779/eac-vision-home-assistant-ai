@@ -31,7 +31,7 @@ GO_API = "http://127.0.0.1:11984"
 GO_RTSP = "rtsp://127.0.0.1:18554"
 MAX_CAMERAS = 16
 APP_NAME = "EAC Vision AI Home Assistant"
-APP_VERSION = "0.2.64"
+APP_VERSION = "0.2.65"
 # Con l'orologio di arrivo un fotogramma viene registrato uno o due secondi dopo essere stato ripreso
 # (il nome del file è il secondo in cui si apre il segmento).
 ARRIVAL_LATENCY = 1
@@ -395,6 +395,7 @@ class Vision:
         lines = ['api:', '  listen: "127.0.0.1:11984"', 'rtsp:', '  listen: "127.0.0.1:18554"',
                  'webrtc:', '  listen: ""', 'srtp:', '  listen: ""', 'log:', '  level: warn', 'ffmpeg:',
                  '  eac_pcmu: "-af aresample=8000,asetnsamples=n=160:p=1 -c:a pcm_mulaw -ar:a 8000 -ac:a 1"',
+                 '  eac_sync: "-analyzeduration 0 -probesize 32 -f aac -i {input}"',
                  'streams:']
         for cid, cam in self.configured():
             source = self.sources[cid]

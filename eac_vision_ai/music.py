@@ -10,11 +10,11 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
-from pathlib import Path
 
 from aiohttp import web
 
 import ezspeaker
+import music_cloud
 from controls import speaker_source
 
 
@@ -22,6 +22,93 @@ LIMIT = 25 * 1024 * 1024
 BLOCK = 768 * 1024
 MAX_SECONDS = 900
 FRAME = .064
+# A complete ADTS frame of digital silence, AAC-LC mono 16 kHz, 1024 samples.
+QUIET = bytes.fromhex("fff16040017ffc01182007")
+SETUP = 16.
+LEAD = .256
+
+
+class GroupClock:
+    """One epoch for the whole track, including any secondary speaker routes."""
+    def __init__(self, names, stop, timeout=SETUP):
+        self.pending = set(names)
+        self.stop = stop
+        self.lock = threading.Lock()
+        self.limit = time.monotonic() + timeout
+        self.start = 0.
+        self.first = {}
+        self.skipped = {}
+
+    def arrive(self, name):
+        with self.lock:
+            if name not in self.pending or self.stop.is_set():
+                return False
+            self.pending.remove(name)
+            now = time.monotonic()
+            if self.start or now >= self.limit:
+                return False
+            if not self.pending:
+                self.start = now + LEAD
+            return True
+
+    def epoch(self):
+        with self.lock:
+            if not self.start and time.monotonic() >= self.limit:
+                self.start = self.limit + LEAD
+            return self.start
+
+    def mark(self, name, stamp):
+        with self.lock:
+            self.first.setdefault(name, stamp)
+
+    def spread(self):
+        with self.lock:
+            if len(self.first) > 1:
+                return round((max(self.first.values())-min(self.first.values()))*1000, 1)
+
+    def stream(self, name, write, frames, quiet, notify, period=FRAME, renew=None):
+        # A silent AAC frame keeps an already-open intercom alive. In particular,
+        # never leave the camera in an empty call if cancellation races with START.
+        write(quiet)
+        if not self.arrive(name):
+            return ("stopped" if self.stop.is_set() else "late"), ""
+        notify("Pronta")
+        while not self.stop.is_set():
+            epoch = self.epoch()
+            now = time.monotonic()
+            if epoch and now + period*1.5 >= epoch:
+                break
+            if self.stop.wait(period):
+                return "stopped", ""
+            write(quiet)
+        index = 0
+        lost = 0
+        while index < len(frames) and not self.stop.is_set():
+            if renew:
+                renew()
+            target = epoch + index * period
+            if self.stop.wait(max(0., target - time.monotonic())):
+                break
+            stamp = time.monotonic()
+            # Recover the common position after a stalled write, without sending
+            # a burst of old samples or permanently shifting this speaker's clock.
+            due = min(len(frames), max(index, int((stamp-epoch + .002) / period)))
+            lost += due-index
+            if due == len(frames):
+                break
+            write(frames[due])
+            if index == 0:
+                self.mark(name, stamp)
+                notify("Invio in corso")
+            index = due+1
+        if self.stop.is_set():
+            return "stopped", ""
+        self.stop.wait(max(0., epoch + len(frames)*period + .25 - time.monotonic()))
+        if lost:
+            with self.lock:
+                self.skipped[name] = lost
+            return "gaps", ""
+        return "sent", ""
 
 
 async def encode(file, stopped):
@@ -71,6 +158,9 @@ class Player:
         self.size = self.received = self.duration = self.started = 0
         self.stopped = asyncio.Event()
         self.gate = threading.Event()
+        self.clock = None
+        self.allow_cloud = False
+        self.cloud_lock = asyncio.Lock()
 
     @property
     def active(self):
@@ -84,8 +174,13 @@ class Player:
                     any(on(c.quick(cid)["siren"]) for cid, _ in c.v.configured()))
 
     def status(self):
-        elapsed = (time.monotonic()-self.started if self.started else 0)
-        return dict(id=self.job, active=self.active, phase=self.phase, message=self.message,
+        epoch = self.clock.epoch() if self.phase == "playing" and self.clock else 0
+        elapsed = max(0., time.monotonic()-epoch) if epoch else 0
+        message = self.message
+        if self.phase == "playing":
+            message = "Invio sincronizzato" if elapsed else "Sincronizzazione degli altoparlanti…"
+        return dict(id=self.job, active=self.active, phase=self.phase, message=message,
+                    spread_ms=self.clock.spread() if self.clock else None,
                     received=self.received, size=self.size, duration=self.duration,
                     elapsed=min(self.duration, elapsed), cameras=list(self.channels.values()))
 
@@ -97,17 +192,21 @@ class Player:
             self.file.close()
             self.file = None
 
-    def reserve(self, size):
+    def reserve(self, size, allow_cloud=False):
         if self.active:
             raise web.HTTPConflict(text="È già in corso una riproduzione.")
         if self.alarm() or self.c.audio_test or self.c.voices:
             raise web.HTTPConflict(text="Attendi la fine dell’allarme, della prova o della chiamata.")
         if type(size) is not int or not 1 <= size <= LIMIT:
             raise web.HTTPBadRequest(text="Scegli un MP3 fino a 25 MB.")
+        if type(allow_cloud) is not bool:
+            raise web.HTTPBadRequest(text="Scelta cloud non valida.")
+        self.allow_cloud = allow_cloud
         self.file = tempfile.TemporaryFile(mode="w+b")
         self.job = secrets.token_hex(16)
         self.phase, self.message = "upload", "Caricamento…"
         self.channels = {}
+        self.clock = None
         self.size = size
         self.received = self.duration = self.started = 0
         self.stopped, self.gate = asyncio.Event(), threading.Event()
@@ -170,19 +269,14 @@ class Player:
             self.channels = {cid: {"name": str(cam.get("name") or cid), "state":"Connessione…"}
                              for cid, cam in cams}
             self.duration = len(frames)*FRAME
-            self.phase, self.message = "playing", "Invio alle telecamere"
-            # Only the transcoded stream is needed by the dedicated ONVIF player.
-            with tempfile.TemporaryDirectory(prefix="eac-music-") as directory:
-                path = Path(directory)/"track.aac"
-                await asyncio.to_thread(path.write_bytes, b"".join(frames))
-                self.started = time.monotonic()
-                # Never occupy the default executor for the length of a song.
-                pool = ThreadPoolExecutor(max_workers=len(cams), thread_name_prefix="mp3")
-                try:
-                    await asyncio.gather(*(self.send(cid, frames, path, pool) for cid in self.channels))
-                finally:
-                    pool.shutdown(wait=False, cancel_futures=True)
-            delivered = sum(r["state"] == "Invio completato" for r in self.channels.values())
+            self.phase, self.message = "playing", "Sincronizzazione degli altoparlanti…"
+            self.clock = GroupClock(self.channels, self.gate)
+            pool = ThreadPoolExecutor(max_workers=len(cams), thread_name_prefix="mp3")
+            try:
+                await asyncio.gather(*(self.send(cid, frames, pool) for cid in self.channels))
+            finally:
+                pool.shutdown(wait=False, cancel_futures=True)
+            delivered = sum(r["state"].startswith("Invio completato") for r in self.channels.values())
             if not self.stopped.is_set():
                 self.phase = "done" if delivered else "error"
                 self.message = f"Invio completato su {delivered} di {len(cams)} telecamere."
@@ -198,10 +292,11 @@ class Player:
                 self.phase = "stopped"
             self.started = 0
 
-    async def send(self, cid, frames, path, pool):
+    async def send(self, cid, frames, pool):
         c, row = self.c, self.channels[cid]
         if cid in c.voices or cid in c.audio_test:
             row["state"] = "Altoparlante occupato"
+            self.clock.arrive(cid)
             return
         c.voices[cid] = self.gate
         try:
@@ -212,57 +307,154 @@ class Player:
                 local = c.local_voice(cid)
                 if local:
                     loop = asyncio.get_running_loop()
-                    def sending():
-                        loop.call_soon_threadsafe(row.update, {"state":"Invio in corso"})
-                    outcome, _ = await loop.run_in_executor(pool, partial(
+                    def sending(state="Invio in corso"):
+                        loop.call_soon_threadsafe(row.update, {"state":state})
+                    def group_send(write):
+                        return self.clock.stream(cid, write, frames, QUIET, sending)
+                    outcome, reason = await loop.run_in_executor(pool, partial(
                         ezspeaker.transmit, *local, frames, self.gate,
-                        self.started + self.duration + 12, on_first=sending))
+                        self.clock.limit + self.duration + 5, on_first=sending, group_send=group_send))
                     if outcome != "unopened":
-                        row["state"] = {"sent": "Invio completato", "stopped": "Fermata"}.get(
+                        row["route"] = "LAN"
+                        row["state"] = {"sent": "Invio completato", "stopped": "Fermata",
+                                        "late":"Fuori tempo", "gaps":"Invio completato con salti"}.get(
                             outcome, "Invio interrotto")
                         return
                 # Only a refusal before the first write can use another channel.
                 if self.gate.is_set():
                     return
-                codec = await c.probe_talk(cid)
+                try:
+                    async with asyncio.timeout(min(8., max(.1,self.clock.limit-time.monotonic()))):
+                        codec = await c.probe_talk(cid)
+                except TimeoutError:
+                    codec = ""
                 dest = c.talk_dest.get(cid)
-                if not codec or dest not in ("speaker_"+cid, "speaker_sub_"+cid):
+                if not codec or dest not in ("speaker_"+cid, "speaker_sub_"+cid, "speaker_isapi_"+cid):
+                    if local and "(33/0)" in reason:
+                        row["detail"] = "La camera ha rifiutato la chiamata locale (33/0)."
+                    if local and self.allow_cloud and not self.alarm() and not self.gate.is_set():
+                        row.update(route="EZVIZ", state="Collegamento cloud…")
+                        async with self.cloud_lock:
+                            host = music_cloud.account_origin(c._cloud_base()[1])
+                            token = await c.cloud_session()
+                        if self.gate.is_set() or self.alarm() or c.local_voice(cid) != local:
+                            row["state"] = "Fermata"
+                            return
+                        outcome, detail = await loop.run_in_executor(pool, partial(
+                            music_cloud.transmit, host, token, local[1], cid, frames, QUIET, self.clock, sending))
+                        row["state"] = {"sent":"Invio completato", "gaps":"Invio completato con salti",
+                                        "late":"Fuori tempo", "stopped":"Fermata"}.get(
+                                            outcome, detail or "Cloud non disponibile")
+                        return
                     row["state"] = "Canale audio non disponibile"
                     return
                 if self.gate.is_set() or self.alarm():
                     return
-                try:
-                    await c._speaker_command(dest, speaker_source(str(path), codec))
-                    row["state"] = "Verifica invio…"
-                    end = time.monotonic() + self.duration
-                    packets = 0
-                    while not self.gate.is_set() and time.monotonic() < end:
-                        try:
-                            await asyncio.wait_for(self.stopped.wait(), min(
-                                2 if packets else .5, max(0, end-time.monotonic())))
-                            break
-                        except TimeoutError:
-                            pass
-                        if self.gate.is_set():
-                            break
-                        current = await c._speaker_packets(dest)
-                        if current > packets:
-                            row["state"] = "Invio in corso"
-                            packets = current
-                        elif time.monotonic() < end-2 and time.monotonic() > end-self.duration+4:
-                            row["state"] = "Invio interrotto"
-                            return
-                    if not self.gate.is_set():
-                        row["state"] = "Invio completato" if packets else "Invio non confermato"
-                finally:
-                    await c._speaker_command(dest, "")
+                row["route"] = "ISAPI" if dest.startswith("speaker_isapi_") else "ONVIF"
+                await self.relay_track(cid, dest, codec, frames)
         except Exception:
             row["state"] = "Canale audio non disponibile"
         finally:
+            self.clock.arrive(cid)
             if c.voices.get(cid) is self.gate:
                 c.voices.pop(cid, None)
             if self.gate.is_set() and row["state"] != "Invio completato":
                 row["state"] = "Fermata"
+
+    async def relay_track(self, cid, dest, codec, frames):
+        """Pace a one-shot, loopback-only FFmpeg source on the same timeline as LAN."""
+        row, c = self.channels[cid], self.c
+        route = "/" + secrets.token_hex(18) + "/track.aac"
+        used = False
+        complete = False
+        lost = 0
+        ended = asyncio.Event()
+        ready = False
+
+        async def feed(request):
+            nonlocal used, complete, lost
+            if used or self.gate.is_set() or request.remote != "127.0.0.1":
+                raise web.HTTPGone()
+            used = True
+            response = web.StreamResponse(headers={"Content-Type":"audio/aac","Cache-Control":"no-store"})
+            try:
+                await response.prepare(request)
+                # Bootstrap the demuxer without placing any of the track in its input buffer.
+                await response.write(QUIET*4)
+                while not self.gate.is_set():
+                    start = self.clock.epoch()
+                    if start and time.monotonic() + FRAME*1.5 >= start:
+                        break
+                    await response.write(QUIET)
+                    await asyncio.sleep(FRAME)
+                if not ready or self.gate.is_set():
+                    return response
+                index = 0
+                while index < len(frames) and not self.gate.is_set():
+                    await asyncio.sleep(max(0, start+index*FRAME-time.monotonic()))
+                    if self.gate.is_set():
+                        return response
+                    stamp = time.monotonic()
+                    due = max(index, int((stamp-start+.002)/FRAME))
+                    if due >= len(frames):
+                        return response
+                    lost += due-index
+                    await response.write(frames[due])
+                    if not index:
+                        self.clock.mark(cid, stamp)
+                        row["state"] = "Invio in corso"
+                    index = due+1
+                if not self.gate.is_set():
+                    await response.write(QUIET*2)
+                    complete = True
+            except (OSError, ConnectionError):
+                pass
+            finally:
+                ended.set()
+            return response
+
+        app = web.Application()
+        app.router.add_get(route, feed, allow_head=False)
+        runner = web.AppRunner(app, access_log=None, shutdown_timeout=.2)
+        await runner.setup()
+        try:
+            await web.TCPSite(runner,"127.0.0.1",0).start()
+            src = speaker_source(f"http://127.0.0.1:{runner.addresses[0][1]}{route}", codec)
+            if self.gate.is_set():
+                return
+            row["state"] = "Verifica invio…"
+            try:
+                await c._speaker_command(dest, src.replace("#input=file#", "#input=eac_sync#"))
+                packets = 0
+                progress = time.monotonic()
+                while not self.gate.is_set() and not ended.is_set():
+                    try:
+                        await asyncio.wait_for(self.stopped.wait(), .35 if not ready else .7)
+                        break
+                    except TimeoutError:
+                        pass
+                    current = await c._speaker_packets(dest)
+                    if current > packets and used:
+                        packets, progress = current, time.monotonic()
+                        if not ready:
+                            ready = self.clock.arrive(cid)
+                            if not ready:
+                                break
+                            row["state"] = "Pronta"
+                    if time.monotonic()-progress > 4 or (not ready and time.monotonic() > self.clock.limit):
+                        break
+                if complete and packets and not self.gate.is_set():
+                    try:
+                        await asyncio.wait_for(self.stopped.wait(), .35)
+                    except TimeoutError:
+                        pass
+                    row["state"] = "Invio completato con salti" if lost else "Invio completato"
+                else:
+                    row["state"] = "Invio interrotto" if ready else "Invio non confermato"
+            finally:
+                await c._speaker_command(dest, "")
+        finally:
+            await runner.cleanup()
 
 
 def register(app, controls):
@@ -276,10 +468,11 @@ def register(app, controls):
             job = request.headers.get("X-EAC-Job", "")
             if action == "begin":
                 try:
-                    size = (await request.json()).get("size")
+                    body = await request.json()
+                    size = body.get("size")
                 except (ValueError, TypeError, AttributeError):
                     raise web.HTTPBadRequest(text="File non valido.") from None
-                player.reserve(size)
+                player.reserve(size, body.get("cloud",False))
             elif action == "data":
                 player.check(job)
                 if request.content_type != "audio/mpeg" or request.headers.get("Content-Encoding"):

@@ -726,6 +726,104 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(cmd.await_args.args,(dest,""))
                 self.assertEqual(p.phase,"stopped")
 
+    async def test_music_seven_delayed_calls_one_epoch(self):
+        import music, time
+        c = self.vision.controls
+        p = c.music
+        rows = [str(x) for x in range(7)]
+        c.v.configured = lambda: [(n,{"name":n}) for n in rows]
+        c.local_voice = lambda n: (n,"MOCK001")
+        timeline = {n:[] for n in rows}
+        frames = [bytes([j]) for j in range(8)]
+        class Fake:
+            def __init__(self,n,serial):
+                self.n = n
+            def open_talk(self,**kw):
+                time.sleep(.045*int(self.n))
+                return self
+            def __enter__(self):
+                return self
+            def __exit__(self,*args):
+                pass
+            def send_audio(self,frame):
+                if frame != music.QUIET:
+                    timeline[self.n].append((time.monotonic(),frame))
+        with patch.object(music,"encode",return_value=frames), patch.object(music.ezspeaker,"lan_client",Fake):
+            p.reserve(1)
+            p.append(p.job,"0",b"X")
+            p.play(p.job)
+            await asyncio.wait_for(p.task,5)
+        self.assertIn("7 di 7",p.message)
+        self.assertLess(p.status()["spread_ms"],55)
+        for records in timeline.values():
+            self.assertEqual([x[1] for x in records],frames)
+        for i in [0,-1]:
+            ticks = [records[i][0] for records in timeline.values()]
+            self.assertLess(max(ticks)-min(ticks),.055)
+
+    async def test_music_slow_camera_and_alarm_during_prepare(self):
+        import music, threading, time
+        for cancel in (False, True):
+            event = threading.Event()
+            clock = music.GroupClock(["a","b"],event,timeout=.13)
+            seen = []
+            ready = threading.Event()
+            task = asyncio.create_task(asyncio.to_thread(
+                clock.stream, "a", seen.append, [b"song"], b"quiet", lambda phase: ready.set()))
+            self.assertTrue(await asyncio.to_thread(ready.wait,1))
+            if cancel:
+                event.set()
+            result = await asyncio.wait_for(task,2)
+            self.assertEqual(result[0],"stopped" if cancel else "sent")
+            self.assertEqual(seen.count(b"song"), 0 if cancel else 1)
+            self.assertFalse(clock.arrive("b"))
+
+    async def test_music_cloud_choice_never_reused_or_used_after_sending(self):
+        import music
+        c = self.vision.controls
+        p = c.music
+        names = ["ok","rejected","partial"]
+        c.v.configured = lambda: [(n,{"name":n}) for n in names]
+        c.local_voice = lambda n: (n,"MOCK"+n)
+        def direct(n,*args,**kw):
+            return {"ok":"sent","rejected":"unopened","partial":"interrupted"}[n],""
+        with self.assertRaises(web.HTTPBadRequest):
+            p.reserve(1,"yes")
+        with patch.object(music,"encode",return_value=[b"frame"]), \
+                patch.object(music.ezspeaker,"transmit",side_effect=direct), \
+                patch.object(c,"probe_talk",return_value=""), \
+                patch.object(c,"_cloud_base",return_value=({},"https://apiieu.ezvizlife.com")), \
+                patch.object(c,"cloud_session",return_value="mock") as session, \
+                patch.object(music.music_cloud,"transmit",return_value=("sent","")) as cloud:
+            for enabled in (False, True, False):
+                cloud.reset_mock()
+                session.reset_mock()
+                if enabled:
+                    p.reserve(1,True)
+                else:
+                    p.reserve(1)
+                p.append(p.job,"0",b"X")
+                p.play(p.job)
+                await p.task
+                self.assertEqual(cloud.call_count, int(enabled))
+                self.assertEqual(session.await_count, int(enabled))
+                if enabled:
+                    self.assertEqual(cloud.call_args.args[2],"MOCKrejected")
+                self.assertEqual(p.channels["partial"]["state"],"Invio interrotto")
+        for base in ("http://apiieu.ezvizlife.com","https://apiieu.ezvizlife.com.invalid","https://example.net"):
+            with self.assertRaises(ValueError):
+                music.music_cloud.account_origin(base)
+
+    def test_isapi_audio_channel_requires_single_enabled_output(self):
+        parse = self.vision.controls.isapi_codec
+        channel = b"<TwoWayAudioChannel><id>1</id><enabled>true</enabled><audioCompressionType>G.711ulaw</audioCompressionType></TwoWayAudioChannel>"
+        def xml(data):
+            return b"<List xmlns='urn:test'>"+data+b"</List>"
+        self.assertEqual(parse(xml(channel)),"pcmu")
+        self.assertEqual(parse(xml(channel.replace(b"ulaw",b"alaw"))),"pcma")
+        for data in (channel*2,channel.replace(b"true",b"false"),channel.replace(b"1",b"2"),b""):
+            self.assertFalse(parse(xml(data)))
+
     def test_camera_tone_detection_requires_alternation(self):
         import ezspeaker as ez
         samples=server.controls.alarm_wave(3)[44:]

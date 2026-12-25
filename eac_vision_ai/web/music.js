@@ -4,6 +4,8 @@
   const play = $('mp3-play'), stop = $('mp3-stop'), status = $('mp3-status');
   const progress = $('mp3-progress'), list = $('mp3-list'), open = $('mp3-open');
   const block = 768*1024;
+  const cloud = $('mp3-cloud');
+  cloud.checked = false;
   let file, job = {}, transfer, timer, generation = 0, selection = '', checked = false;
   function post(path, id, body, type) {
     const headers = {'X-EAC-Control':'mp3'};
@@ -17,6 +19,7 @@
     play.disabled = busy || !checked || !file;
     stop.disabled = !busy || job.phase === 'stopping' || Boolean(transfer?.cancelled);
     pick.disabled = busy;
+    cloud.disabled = busy || !file;
   }
   function clock(t) {
     return Math.floor(t/60)+':'+String(Math.floor(t%60)).padStart(2,'0');
@@ -31,13 +34,15 @@
     else progress.removeAttribute('value');
     if (job.active || (job.id && job.id !== selection)){
       const timing = job.phase === 'playing' ? ' · '+clock(job.elapsed)+' / '+clock(job.duration) : '';
-      status.textContent = job.message+timing;
+      const spread = job.spread_ms != null ? ' · Scarto all’invio '+job.spread_ms.toLocaleString('it-IT')+' ms' : '';
+      status.textContent = job.message+timing+spread;
       list.replaceChildren(...job.cameras.map(row=>{
         const li = document.createElement('li'), name = document.createElement('span'), info = document.createElement('strong');
         name.textContent = name.title = row.name;
-        info.textContent = row.state;
-        if (/^Invio (in corso|completato)/.test(row.state)) info.dataset.kind = 'ok';
-        else if (/non |interrotto|occupato/.test(row.state)) info.dataset.kind = 'warn';
+        info.textContent = (row.route ? row.route+' · ' : '')+row.state;
+        if (row.detail) info.title = row.detail;
+        if (/non |interrotto|occupato|rifiutato|senza |salti|Fuori tempo/.test(row.state)) info.dataset.kind = 'warn';
+        else if (/^Invio (in corso|completato)|^Pronta/.test(row.state)) info.dataset.kind = 'ok';
         li.append(name, info);
         return li;
       }));
@@ -67,12 +72,14 @@
     sync();
   });
   $('mp3-close').addEventListener('click',()=>dialog.close());
+  dialog.addEventListener('close',()=>{cloud.checked=false;});
   pick.addEventListener('click',()=>fileInput.click());
   fileInput.addEventListener('change',()=>{
     const choice = fileInput.files[0];
     fileInput.value = '';
     if (!choice || transfer || job.active) return;
     selection = job.id;
+    cloud.checked = false;
     list.replaceChildren();
     file = choice.size > 0 && choice.size <= 25*1024*1024 && /\.mp3$/i.test(choice.name) ? choice : null;
     $('mp3-name').textContent = file?.name || 'Scegli un file MP3';
@@ -82,14 +89,15 @@
   });
   play.addEventListener('click',async ()=>{
     if (play.disabled || transfer || !file || job.active) return;
-    const op = transfer = {cancelled:false};
+    const op = transfer = {cancelled:false, cloud:cloud.checked};
+    cloud.checked = false;
     ++generation;
     clearTimeout(timer);
     buttons();
     list.replaceChildren();
     status.textContent = 'Connessione al server…';
     try {
-      const first = await post('begin', null, JSON.stringify({size:file.size}), 'application/json');
+      const first = await post('begin', null, JSON.stringify({size:file.size,cloud:op.cloud}), 'application/json');
       op.id = first.id;
       if (op.cancelled) { render(await post('stop',op.id)); return; }
       render(first);

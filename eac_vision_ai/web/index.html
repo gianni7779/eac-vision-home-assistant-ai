@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="web/style.css">
   <link rel="stylesheet" href="web/dashboard.css?v=44">
   <link rel="stylesheet" href="web/eac.css">
-  <link rel="stylesheet" href="web/music.css?v=64">
+  <link rel="stylesheet" href="web/music.css?v=65">
 </head>
 <body>
   <div id="nav-backdrop" hidden></div>
@@ -91,6 +91,12 @@
       <span><strong id="mp3-name">Scegli un file MP3</strong><small id="mp3-meta">Fino a 25 MB e 15 minuti</small></span>
       <span id="mp3-browse">Sfoglia</span>
     </button>
+    <label class="mp3-cloud">
+      <input id="mp3-cloud" type="checkbox" autocomplete="off" aria-label="Usa il cloud EZVIZ per questo brano">
+      <span>Usa il cloud EZVIZ per questo brano
+        <small>Solo per le camere senza collegamento locale. L’audio passa dai server EZVIZ con minori garanzie di riservatezza e possibili ritardi o pause.</small>
+      </span>
+    </label>
     <div id="mp3-actions">
       <button type="button" class="primary" id="mp3-play" disabled>▶ Riproduci MP3</button>
       <button type="button" id="mp3-stop" disabled>■ Ferma MP3</button>
@@ -122,7 +128,7 @@
 <button id="speaker-aac" type="button" hidden>Prova voce EZVIZ LAN · 3 s</button>
 <button id="speaker-test" type="button" hidden>Prova ONVIF · 3 secondi</button><button type="button" class="danger" id="speaker-confirm" hidden>Conferma prova di 3 secondi</button><button type="button" id="speaker-cancel" hidden>Annulla prova</button><p class="muted" role="status" id="speaker-result"></p><div class="dialog-actions"><button type="submit" class="primary">Salva telecamera</button></div></form></dialog>
   <dialog id="camset-dialog" class="camset-dialog"><form method="dialog"><div class="dialog-heading"><div><span class="eyebrow">HOME ASSISTANT · EZVIZ E ONVIF</span><h2 id="camset-title">Impostazioni</h2></div><button id="camset-close" type="button" aria-label="Chiudi">×</button></div><p id="camset-hint" class="muted"></p><div id="camset-list" class="camset-list"></div></form></dialog><div id="toast" role="status" aria-live="polite"></div>
-  <script src="web/app.js?v=64" defer></script>
-  <script src="web/music.js?v=64" defer></script>
+  <script src="web/app.js?v=65" defer></script>
+  <script src="web/music.js?v=65" defer></script>
 </body>
 </html>
