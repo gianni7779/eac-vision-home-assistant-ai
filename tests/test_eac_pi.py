@@ -592,6 +592,65 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(seen, ["speaker_" + cid])
         self.assertEqual(c.talk_dest[cid], "speaker_" + cid)
 
+    async def test_saved_tracks_shared_no_autoplay_dedup_reload_and_stop(self):
+        import music, base64
+        p = self.vision.controls.music
+        def link(action):
+            return "/eacnvr/mp3/"+action+"?key="+self.vision.client_key
+        header = {"X-EAC-Control":"mp3","Content-Type":"audio/mpeg",
+                  "X-EAC-Name":base64.b64encode("../Caffè.mp3".encode()).decode()}
+        self.assertEqual((await self.lan.get("/eacnvr/mp3/library")).status,403)
+        self.assertEqual((await self.lan.post(link("upload"),data=b"test")).status,403)
+        self.assertEqual((await self.ingress.post("/api/mp3/start")).status,403)
+        with patch.object(music, "encode", side_effect=ValueError("MP3 non leggibile.")):
+            self.assertEqual((await self.lan.post(link("upload"),headers=header,data=b"bad")).status,400)
+        with patch.object(music, "encode", return_value=[b"silent"]*50) as validate:
+            for client, path in [(self.lan,link("upload")), (self.ingress,"/api/mp3/upload")]:
+                r = await client.post(path, headers=header, data=b"x"*1200000)
+                self.assertEqual(r.status,200)
+                data = await r.json()
+                self.assertFalse(data["player"]["active"])
+                self.assertEqual(len(data["tracks"]),1)
+            validate.assert_awaited_once()
+        self.assertIsNone(p.task)
+        p.library = music.Library(p,core.DATA/"mp3-library")
+        items = p.library.tracks()
+        self.assertEqual(items[0]["name"],"Caffè.mp3")
+        self.assertEqual((await (await self.lan.get(link("library"))).json())["tracks"],items)
+        track = "&track="+items[0]["id"]
+        async def post(action, args=track):
+            return await self.lan.post(link(action)+args,headers=header)
+        self.assertEqual((await post("start","&track=../bad")).status,404)
+        async def wait_only():
+            await p.stopped.wait()
+            p.release()
+            p.phase = "stopped"
+        with patch.object(p,"run",side_effect=wait_only):
+            for _ in range(2):
+                self.assertEqual((await post("start")).status,200)
+                self.assertFalse(p.allow_cloud)
+                self.assertEqual(p.name,items[0]["name"])
+                self.assertEqual((await post("start")).status,409)
+                self.assertEqual((await post("remove")).status,409)
+                self.assertEqual((await post("stop","&job=old")).status,409)
+                self.assertFalse(p.gate.is_set())
+                self.assertEqual((await post("stop","&job="+p.job)).status,200)
+                await p.task
+        self.assertEqual((await post("remove")).status,200)
+        self.assertFalse(p.library.tracks())
+
+    def test_mp3_volume_only_when_needed(self):
+        import threading, music
+        gate = threading.Event()
+        with patch.object(music.ezspeaker, "inspect_level", side_effect=[
+                {"level":100}, {"level":0,"writable":True}, {"level":100,"confirmed":True}, {}]) as inspect:
+            for expected in [100,100,None]:
+                self.assertEqual(music.maximum_volume("source","serial",gate),expected)
+            self.assertEqual(inspect.call_args_list[2].kwargs, {"change":(0,100)})
+            gate.set()
+            self.assertIsNone(music.maximum_volume("source","serial",gate))
+            self.assertEqual(inspect.call_count,4)
+
     async def test_music_web_only_and_no_play_on_upload(self):
         import music
         c = self.vision.controls

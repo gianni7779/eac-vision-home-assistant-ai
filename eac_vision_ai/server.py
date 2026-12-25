@@ -88,6 +88,8 @@ async def client_auth(request: web.Request, handler):
     response.headers["Access-Control-Allow-Origin"] = "*"
     response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
     response.headers["Access-Control-Allow-Headers"] = "Content-Type"
+    if request.path.startswith("/eacnvr/mp3/"):
+        response.headers["Access-Control-Allow-Headers"] += ", X-EAC-Control, X-EAC-Name"
     response.headers["Cache-Control"] = "no-store"
     response.headers["Referrer-Policy"] = "no-referrer"
     return response
@@ -975,6 +977,7 @@ def make_lan(v: Vision) -> web.Application:
     app[VISION_KEY] = v
     if not hasattr(v, "controls"):
         v.controls = controls.Controls(v, HA_REST, HA_WS, GO_API)
+    music.register(app, v.controls, lan=True)
     app.router.add_get("/eacnvr/info", nvr_info)
     app.router.add_get("/eacnvr/cameras", nvr_cameras)
     app.router.add_get("/eacnvr/views", nvr_views)

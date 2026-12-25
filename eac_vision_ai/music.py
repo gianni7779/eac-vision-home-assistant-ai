@@ -1,20 +1,27 @@
-"""Manual web playback. No playlist, persisted tracks or connection to alarm sources."""
+"""Manual MP3 playback and a private library shared by authenticated viewers."""
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
 import io
+import json
 import os
+import re
 import secrets
+import shutil
 import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
+from pathlib import Path
 
 from aiohttp import web
 
 import ezspeaker
 import music_cloud
+import core
 from controls import speaker_source
 
 
@@ -151,6 +158,7 @@ class Player:
     def __init__(self, controls):
         self.c = controls
         self.job = ""
+        self.track = self.name = ""
         self.phase = "idle"
         self.message = ""
         self.channels = {}
@@ -179,7 +187,7 @@ class Player:
         message = self.message
         if self.phase == "playing":
             message = "Invio sincronizzato" if elapsed else "Sincronizzazione degli altoparlanti…"
-        return dict(id=self.job, active=self.active, phase=self.phase, message=message,
+        return dict(id=self.job, name=self.name, active=self.active, phase=self.phase, message=message,
                     spread_ms=self.clock.spread() if self.clock else None,
                     received=self.received, size=self.size, duration=self.duration,
                     elapsed=min(self.duration, elapsed), cameras=list(self.channels.values()))
@@ -204,6 +212,7 @@ class Player:
         self.allow_cloud = allow_cloud
         self.file = tempfile.TemporaryFile(mode="w+b")
         self.job = secrets.token_hex(16)
+        self.track = self.name = ""
         self.phase, self.message = "upload", "Caricamento…"
         self.channels = {}
         self.clock = None
@@ -307,6 +316,12 @@ class Player:
                 local = c.local_voice(cid)
                 if local:
                     loop = asyncio.get_running_loop()
+                    row["state"] = "Controllo volume…"
+                    row["volume"] = await loop.run_in_executor(pool, maximum_volume, *local, self.gate)
+                    if self.gate.is_set() or self.alarm():
+                        row["state"] = "Fermata"
+                        return
+                    row["state"] = "Connessione…"
                     def sending(state="Invio in corso"):
                         loop.call_soon_threadsafe(row.update, {"state":state})
                     def group_send(write):
@@ -457,8 +472,146 @@ class Player:
             await runner.cleanup()
 
 
-def register(app, controls):
-    player = controls.music = Player(controls)
+class Library:
+    """A single catalog for ingress and LAN. Only the server chooses file paths."""
+    def __init__(self, player, root):
+        self.player = player
+        self.root = Path(root)
+        self.writing = asyncio.Lock()
+
+    def tracks(self):
+        tracks = []
+        for folder in self.root.glob("*"):
+            if not re.fullmatch("[0-9a-f]{64}", folder.name) or folder.is_symlink():
+                continue
+            try:
+                meta = json.loads((folder/"info.json").read_text("utf-8"))
+                path = folder/"audio.mp3"
+                if (meta["id"] == folder.name and not path.is_symlink()
+                        and path.stat().st_size == meta["size"] and isinstance(meta["name"], str)
+                        and 0 < meta["duration"] <= MAX_SECONDS+.2):
+                    tracks.append(meta)
+            except (OSError, ValueError, TypeError, KeyError):
+                continue
+        return sorted(tracks, key=lambda x: x["name"].casefold())
+
+    async def upload(self, request):
+        if request.content_type != "audio/mpeg" or request.headers.get("Content-Encoding"):
+            raise web.HTTPUnsupportedMediaType(text="Seleziona un MP3.")
+        if request.content_length is not None and not 0 < request.content_length <= LIMIT:
+            raise web.HTTPRequestEntityTooLarge(max_size=LIMIT, actual_size=request.content_length,
+                                                text="Scegli un MP3 fino a 25 MB.")
+        try:
+            raw = base64.b64decode(request.headers.get("X-EAC-Name", ""), validate=True).decode("utf-8")
+        except ValueError:
+            raise web.HTTPBadRequest(text="Nome del brano non valido.") from None
+        name = "".join(c for c in re.split(r"[/\\]", raw)[-1] if c.isprintable()).strip()
+        if not name.lower().endswith(".mp3") or len(name) <= 4:
+            raise web.HTTPBadRequest(text="Scegli un file .mp3.")
+        name = name[:-4][:120]+".mp3"
+        self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if shutil.disk_usage(self.root).free < LIMIT + 256*1024*1024:
+            raise web.HTTPInsufficientStorage(text="Spazio insufficiente per salvare il brano.")
+        tmp = Path(tempfile.mkdtemp(prefix=".incoming-", dir=self.root))
+        try:
+            digest, size = hashlib.sha256(), 0
+            with (tmp/"audio.mp3").open("w+b") as f:
+                async for part in request.content.iter_chunked(128*1024):
+                    size += len(part)
+                    if size > LIMIT:
+                        raise web.HTTPRequestEntityTooLarge(max_size=LIMIT, actual_size=size,
+                                                           text="Scegli un MP3 fino a 25 MB.")
+                    digest.update(part)
+                    f.write(part)
+                key = digest.hexdigest()
+                items = self.tracks()
+                if any(track["id"] == key for track in items):
+                    return "Brano già presente in libreria."
+                if len(items) >= 100 or size+sum(t["size"] for t in items) > 500*1024*1024:
+                    raise web.HTTPInsufficientStorage(text="Libreria piena. Elimina prima un brano.")
+                try:
+                    frames = await encode(f, asyncio.Event())
+                except ValueError as exc:
+                    raise web.HTTPBadRequest(text=str(exc)) from None
+            meta = dict(id=key, name=name, size=size, duration=round(len(frames)*FRAME, 3))
+            (tmp/"info.json").write_text(json.dumps(meta), "utf-8")
+            tmp.rename(self.root/key)
+            return "Brano salvato sul server di casa."
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def select(self, action, key):
+        p = self.player
+        track = next((t for t in self.tracks() if t["id"] == key), None)
+        if not track:
+            raise web.HTTPNotFound(text="Brano non trovato.")
+        folder = self.root/key
+        if action == "remove":
+            if p.active and p.track == key:
+                raise web.HTTPConflict(text="Ferma prima il brano.")
+            shutil.rmtree(folder)
+            return "Brano eliminato."
+        # The catalog has no cloud route. Each play needs an explicit command.
+        p.reserve(track["size"])
+        try:
+            p.file.close()
+            p.file = (folder/"audio.mp3").open("rb")
+            p.received, p.name, p.track = p.size, track["name"], key
+            p.play(p.job)
+        except Exception:
+            p.stop()
+            raise
+        return ""
+
+    async def handle(self, request):
+        action = request.match_info.get("action")
+        note = ""
+        if request.method == "POST":
+            if request.headers.get("X-EAC-Control") != "mp3":
+                raise web.HTTPForbidden(text="Usa il pannello MP3.")
+            if action == "stop":
+                if not self.player.job or request.query.get("job") != self.player.job:
+                    raise web.HTTPConflict(text="La riproduzione è cambiata.")
+                self.player.stop()
+            elif action == "upload":
+                if self.writing.locked():
+                    raise web.HTTPConflict(text="Un caricamento è già in corso.")
+                try:
+                    async with self.writing, asyncio.timeout(145):
+                        note = await self.upload(request)
+                except TimeoutError:
+                    raise web.HTTPRequestTimeout(text="Caricamento scaduto.") from None
+                except OSError:
+                    raise web.HTTPInsufficientStorage(text="Impossibile salvare il brano.") from None
+            elif action in {"start", "remove"}:
+                note = self.select(action, request.query.get("track", ""))
+        items = await asyncio.to_thread(self.tracks)
+        return web.json_response({"tracks": items, "player": self.player.status(), "note": note})
+
+
+
+def maximum_volume(source, serial, gate):
+    if gate.is_set():
+        return None
+    result = ezspeaker.inspect_level(source, serial)
+    level = result.get("level")
+    if (type(level) is int and 0 <= level < 100 and result.get("writable")
+            and not gate.is_set()):
+        result = ezspeaker.inspect_level(source, serial, change=(level, 100))
+    return result.get("level")
+
+
+def register(app, controls, *, lan=False):
+    if controls.music is None:
+        controls.music = Player(controls)
+        controls.music.library = Library(controls.music, core.DATA / "mp3-library")
+        app.on_shutdown.append(controls.music.close)
+    player = controls.music
+    prefix = "/eacnvr/mp3/" if lan else "/api/mp3/"
+    app.router.add_get(prefix+"library", player.library.handle)
+    app.router.add_post(prefix+"{action:upload|start|remove"+("|stop" if lan else "")+"}", player.library.handle)
+    if lan:
+        return
 
     async def handle(request):
         action = request.match_info.get("action")
@@ -486,4 +639,3 @@ def register(app, controls):
 
     app.router.add_get("/api/mp3/status", handle)
     app.router.add_post("/api/mp3/{action:begin|data|play|stop}", handle)
-    app.on_shutdown.append(player.close)

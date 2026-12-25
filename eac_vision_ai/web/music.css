@@ -1,3 +1,10 @@
+#mp3-dialog { max-height:90dvh; overflow-y:auto; }
+#mp3-dialog h3 { margin:20px 0 0; }
+#mp3-save { width:100%; color:var(--cyan); }
+#mp3-note { font-size:.88rem; color:var(--cyan); }
+#mp3-saved section { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:12px 0; border-top:1px solid #335677; }
+#mp3-saved span { flex:1 1 9rem; overflow-wrap:anywhere; }
+#mp3-saved button { padding:8px 10px; }
 #mp3-open { display:inline-flex; align-items:center; gap:7px; color:var(--cyan); font-weight:700; white-space:nowrap; }
 #mp3-open svg { width:18px; height:18px; }
 #mp3-open[data-busy="true"] { border-color:var(--green); color:var(--green); }

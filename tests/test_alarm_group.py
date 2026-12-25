@@ -57,10 +57,38 @@ class GroupAlarm(unittest.IsolatedAsyncioTestCase):
         with patch.object(c, "start_tone") as start, patch.object(c, "call") as service:
             c.alarm_event(self.event("verifica"))
             await c.group_ack
-            c._ack_group.assert_awaited_once_with(self.run, self.targets, True)
+            c._ack_group.assert_awaited_once_with(self.run, self.targets, True, [])
             self.assertFalse(c.group_run)
             start.assert_not_called()
             service.assert_not_called()
+
+    async def test_three_integrated_four_original_no_overlap(self):
+        c = self.c
+        native, lan = self.targets[:3], self.targets[3:]
+        for entity in native:
+            self.states[entity] = {"state":"off"}
+        event = self.event("verifica")
+        event["data"].update(native=native, sweep=[])
+        with patch.object(c, "start_tone") as start, patch.object(c, "call") as call:
+            c.alarm_event(event)
+            await c.group_ack
+            c._ack_group.assert_awaited_once_with(self.run, lan, True, native)
+            start.assert_not_called()
+            call.assert_not_called()
+            c._ack_group.reset_mock()
+            event["data"]["command"] = "antifurto"
+            def accepted(cid, group):
+                self.assertFalse(group[0])
+                c.tones[cid] = (threading.Event(), None)
+                group[2].set()
+            start.side_effect = accepted
+            c.alarm_event(event)
+            for entity in native:
+                c.siren_change(entity, "off", "on")
+            await c.group_ack
+            self.assertEqual([x.args[0] for x in start.call_args_list], ["3","4","5","6"])
+            c._ack_group.assert_awaited_once_with(self.run, lan, False, native)
+            c.stop_tones()
 
     async def test_context_expiry_duplicate_and_stop_priority(self):
         c = self.c
@@ -108,7 +136,7 @@ class GroupAlarm(unittest.IsolatedAsyncioTestCase):
             c.alarm_event(self.event("antifurto"))
             tasks = [task for _,task in c.tones.values()]
             await asyncio.wait_for(c.group_ack,1.8)
-            c._ack_group.assert_awaited_once_with(self.run,self.targets[:-1],False)
+            c._ack_group.assert_awaited_once_with(self.run,self.targets[:-1],False,[])
             self.assertEqual([observed[str(i)][0] for i in range(7)], [[True]]*3+[[False]]*4)
             self.assertEqual(len(set(x[1] for x in observed.values())),1)
             self.assertLessEqual(observed["0"][1]-time.monotonic(),60)

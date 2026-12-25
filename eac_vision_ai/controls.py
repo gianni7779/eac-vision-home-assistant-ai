@@ -1148,25 +1148,37 @@ class Controls:
             self.speaker_stop_at = -10.0
         if action != "verifica" and (time.monotonic()-self.speaker_stop_at < 4 or self.group_run):
             return
-        targets, sweep = data.get("targets"), data.get("sweep")
+        targets, sweep, native = data.get("targets"), data.get("sweep"), data.get("native", [])
         if not all(isinstance(g, list) and len(g) <= 16 and
                    all(isinstance(x, str) and re.fullmatch(r"siren\.[a-z0-9_]+", x) for x in g)
-                   for g in (targets, sweep)) or not targets or not set(sweep) <= set(targets):
+                   and len(g) == len(set(g)) for g in (targets, sweep, native)):
+            return
+        if not targets or not (set(sweep) | set(native)) <= set(targets) or set(sweep) & set(native):
             return
         selected = {}
+        built_in = []
         for cid, _ in self.v.configured():
             entity = self.quick(cid)["siren"]
-            if entity in targets and self.local_voice(cid):
+            if entity in native:
+                # The HA script owns these devices. Never open a second talk session.
+                if entity not in built_in and self.v.states.get(entity, {}).get("state") in ("on","off"):
+                    built_in.append(entity)
+            elif entity in targets and self.local_voice(cid):
                 selected.setdefault(entity, cid)
         if action == "verifica":
             # Check the mapping and acknowledgement only. No audio or device commands.
             if not self.group_run:
-                self.group_ack = asyncio.create_task(self._ack_group(run, list(selected), True))
+                self.group_ack = asyncio.create_task(self._ack_group(run, list(selected), True, built_in))
             return
         self.interrupt_music()
         self.group_auto = action == "antifurto"
         self.group_run = self.group_started = run
         self.group_entities = set(targets)
+        for cid, _ in self.v.configured():
+            if self.quick(cid)["siren"] in native:
+                self.stop_tones(cid)
+                if cid in self.voices:
+                    self.voices[cid].set()
         deadline = time.monotonic() + min(60., 60. + run/1000 - time.time())
         ready = {}
         for entity, cid in selected.items():
@@ -1174,9 +1186,9 @@ class Controls:
                 continue
             ready[entity] = threading.Event()
             self.start_tone(cid, group=(entity in sweep, deadline, ready[entity]))
-        self.group_ack = asyncio.create_task(self._collect_group(run, ready, selected))
+        self.group_ack = asyncio.create_task(self._collect_group(run, ready, selected, built_in))
 
-    async def _collect_group(self, run, ready, selected):
+    async def _collect_group(self, run, ready, selected, built_in):
         # HA handles only cameras that never accepted their first local frame.
         until = time.monotonic() + 4.5
         while time.monotonic() < until and self.group_run == run:
@@ -1191,11 +1203,15 @@ class Controls:
                 sent.append(entity)
             else:
                 self.stop_tones(selected[entity])
-        await self._ack_group(run, sent, False)
+        await self._ack_group(run, sent, False, built_in)
 
-    async def _ack_group(self, run, names, check):
-        body = {"state": str(len(names)), "attributes": {"run": run, "confirmed": names,
-                "check": check, "friendly_name": "EAC Vision · Ultima risposta sirene LAN"}}
+    async def _ack_group(self, run, names, check, built_in):
+        # A check describes mappings. A real alarm confirms local first writes
+        # only. HA retains the state of each integrated siren.
+        confirmed = names + built_in if check else names
+        body = {"state": str(len(confirmed)), "attributes": {"run": run, "confirmed": confirmed,
+                "native": built_in, "lan": names, "check": check,
+                "friendly_name": "EAC Vision · Ultima risposta sirene"}}
         try:
             async with self.v.session.post(self.ha_rest + "/states/sensor.eac_vision_riscontro_sirene",
                     headers={"Authorization":"Bearer "+self.v.token}, json=body,
@@ -1219,7 +1235,8 @@ class Controls:
         # Only react to real transitions, never to an HA startup or state restore.
         if old == new or not entity.startswith("siren."):
             return
-        if entity in self.group_entities and (self.group_run or time.time()-self.group_started/1000 < 65):
+        if ((entity in self.group_entities and (self.group_run or time.time()-self.group_started/1000 < 65))
+                or (new == "on" and self.v.states.get("script.eac_vision_sirene", {}).get("state") == "on")):
             # Native fallback must never create a second 60-second speaker task.
             if new == "on":
                 for cid, _ in self.v.configured():

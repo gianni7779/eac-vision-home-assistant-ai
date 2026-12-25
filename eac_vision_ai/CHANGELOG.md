@@ -1,3 +1,9 @@
+## 0.2.69
+
+Libreria MP3 condivisa tra web, telefoni, tablet e PC. I brani salvati restano sul server dopo il riavvio. La riproduzione parte solo su richiesta, controlla il volume delle camere compatibili e lascia la precedenza all'antifurto. Limiti di 25 MB e 15 minuti per brano, 100 file e 500 MB totali.
+
+Lo script di Home Assistant può riservare alcune camere alla sirena integrata. Su queste camere il server lascia libero l'altoparlante e previene la sovrapposizione di un tono locale. Il controllo silenzioso distingue le associazioni delle sirene integrate da quelle dei toni in rete locale.
+
 ## 0.2.68
 
 Lo script aggiornato di Home Assistant può assegnare alle telecamere due suoni locali diversi, con un limite comune di un minuto. Ferma tutte interrompe le sessioni locali anche durante la preparazione. Il controllo della mappatura è silenzioso. Corretto anche il modulo di prima configurazione delle fotocamere generiche.

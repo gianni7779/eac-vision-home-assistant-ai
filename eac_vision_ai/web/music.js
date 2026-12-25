@@ -5,6 +5,8 @@
   const progress = $('mp3-progress'), list = $('mp3-list'), open = $('mp3-open');
   const block = 768*1024;
   const cloud = $('mp3-cloud');
+  const save = $('mp3-save'), saved = $('mp3-saved'), note = $('mp3-note');
+  let writing = false, lastTracks = '';
   cloud.checked = false;
   let file, job = {}, transfer, timer, generation = 0, selection = '', checked = false;
   function post(path, id, body, type) {
@@ -14,10 +16,12 @@
     return request('api/mp3/'+path, {method:'POST', headers, body});
   }
   function buttons(){
-    const busy = Boolean(transfer || job.active);
+    const busy = Boolean(transfer || job.active || writing);
     open.dataset.busy = String(busy);
     play.disabled = busy || !checked || !file;
-    stop.disabled = !busy || job.phase === 'stopping' || Boolean(transfer?.cancelled);
+    save.disabled = play.disabled;
+    for (const button of saved.querySelectorAll('button')) button.disabled = busy || !checked;
+    stop.disabled = !(transfer || job.active) || job.phase === 'stopping' || Boolean(transfer?.cancelled);
     pick.disabled = busy;
     cloud.disabled = busy || !file;
   }
@@ -39,7 +43,7 @@
       list.replaceChildren(...job.cameras.map(row=>{
         const li = document.createElement('li'), name = document.createElement('span'), info = document.createElement('strong');
         name.textContent = name.title = row.name;
-        info.textContent = (row.route ? row.route+' · ' : '')+row.state;
+        info.textContent = (row.route ? row.route+' · ' : '')+row.state+(row.volume == null ? '' : ' · '+row.volume+'%');
         if (row.detail) info.title = row.detail;
         if (/non |interrotto|occupato|rifiutato|senza |salti|Fuori tempo/.test(row.state)) info.dataset.kind = 'warn';
         else if (/^Invio (in corso|completato)|^Pronta/.test(row.state)) info.dataset.kind = 'ok';
@@ -47,18 +51,18 @@
         return li;
       }));
     }
-    if (job.active && !transfer) schedule();
+    if ((job.active || dialog.open) && !transfer) schedule();
   }
   function schedule(){
     clearTimeout(timer);
-    timer = setTimeout(sync, 1000);
+    timer = setTimeout(sync, job.active ? 1000 : 5000);
   }
   async function sync(){
-    if (transfer) return;
+    if (transfer || writing) return;
     const now = ++generation;
     try {
-      const data = await request('api/mp3/status');
-      if (now === generation) render(data);
+      const data = await request('api/mp3/library');
+      if (now === generation) catalog(data);
     } catch {
       if (now !== generation) return;
       checked = false;
@@ -67,6 +71,49 @@
       if (dialog.open || job.active) schedule();
     }
   }
+  function catalog(data) {
+    const next = JSON.stringify(data.tracks);
+    if (next !== lastTracks) {
+      lastTracks = next;
+      saved.replaceChildren(...data.tracks.map(track=>{
+        const row = document.createElement('section'), label = document.createElement('span');
+        label.textContent = track.name+' · '+clock(track.duration);
+        const start = document.createElement('button'), remove = document.createElement('button');
+        start.textContent = '▶ Riproduci';
+        start.onclick = ()=>change('start',track);
+        remove.textContent = 'Elimina';
+        remove.onclick = ()=>{
+          if (confirm('Eliminare '+track.name+' dalla libreria di tutti i dispositivi?')) change('remove',track);
+        };
+        row.append(label,start,remove);
+        return row;
+      }));
+      if (!data.tracks.length) saved.textContent = 'Nessun brano salvato.';
+    }
+    render(data.player);
+  }
+  async function change(action,track) {
+    if (writing || transfer || job.active) return;
+    writing = true;
+    ++generation;
+    clearTimeout(timer);
+    cloud.checked = false;
+    buttons();
+    note.textContent = action === 'upload' ? 'Salvataggio sul server…' : '';
+    try {
+      const headers = {'X-EAC-Control':'mp3'};
+      if (!track) {
+        headers['Content-Type'] = 'audio/mpeg';
+        headers['X-EAC-Name'] = btoa(String.fromCharCode(...new TextEncoder().encode(file.name)));
+      }
+      const data = await request('api/mp3/'+action+(track ? '?track='+encodeURIComponent(track.id) : ''),
+        {method:'POST',headers,body:track ? undefined : file});
+      note.textContent = data.note;
+      catalog(data);
+    } catch (e) { note.textContent = e.message; }
+    finally { writing = false; buttons(); schedule(); }
+  }
+  save.addEventListener('click',()=>change('upload'));
   open.addEventListener('click',()=>{
     dialog.showModal();
     sync();
@@ -79,6 +126,7 @@
     fileInput.value = '';
     if (!choice || transfer || job.active) return;
     selection = job.id;
+    note.textContent = '';
     cloud.checked = false;
     list.replaceChildren();
     file = choice.size > 0 && choice.size <= 25*1024*1024 && /\.mp3$/i.test(choice.name) ? choice : null;
