@@ -23,8 +23,7 @@ def source_options(host, cid):
     root = f"http://{host}:{ha_live.PORT}/camera/{cid}/"
     return {"stream_source": root+"live.ts", "still_image_url": root+"preview.jpg",
             "username": cid, "password": ha_live.provision(cid),
-            "advanced": {"authentication":"basic", "framerate":2, "verify_ssl":True,
-                         "limit_refetch_to_url_change": False}}
+            "advanced": {"authentication":"basic", "framerate":2, "verify_ssl":True}}
 
 
 async def setup(cid, label, slug):

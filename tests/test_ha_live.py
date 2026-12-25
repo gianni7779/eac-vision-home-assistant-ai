@@ -82,6 +82,16 @@ class HomeLive(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("speaker_",str(args))
             session.communicate.assert_awaited_once()
         self.assertIn("_ai_"+self.cid, " ".join(ha_live.live_args(self.cid,True)))
+
+    def test_generic_initial_flow_schema(self):
+        import ha_live_setup
+        opts = ha_live_setup.source_options("example-eac-vision-ai", self.cid)
+        # HA Generic accepts limit_refetch_to_url_change only in the options flow.
+        self.assertEqual(set(opts), {"stream_source", "still_image_url", "username",
+                                    "password", "advanced"})
+        self.assertEqual(opts["advanced"], {"authentication": "basic", "framerate": 2,
+                                             "verify_ssl": True})
+
     def test_setup_scopes_credentials(self):
         import ha_live_setup
         host="example-eac-vision-ai"

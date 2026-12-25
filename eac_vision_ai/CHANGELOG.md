@@ -1,3 +1,7 @@
+## 0.2.68
+
+Lo script aggiornato di Home Assistant può assegnare alle telecamere due suoni locali diversi, con un limite comune di un minuto. Ferma tutte interrompe le sessioni locali anche durante la preparazione. Il controllo della mappatura è silenzioso. Corretto anche il modulo di prima configurazione delle fotocamere generiche.
+
 ## 0.2.67
 
 Le plance di Home Assistant possono riutilizzare i live di EAC Vision tramite entità aggiuntive in sola lettura. Ogni collegamento richiede una chiave dedicata alla singola camera sulla rete interna delle app. La plancia riceve video e audio dal registratore e lascia libero l’altoparlante per Parla, MP3 e allarme. I profili ONVIF, i sensori e le zone esistenti restano invariati.

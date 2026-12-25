@@ -31,7 +31,7 @@ GO_API = "http://127.0.0.1:11984"
 GO_RTSP = "rtsp://127.0.0.1:18554"
 MAX_CAMERAS = 16
 APP_NAME = "EAC Vision AI Home Assistant"
-APP_VERSION = "0.2.67"
+APP_VERSION = "0.2.68"
 # Con l'orologio di arrivo un fotogramma viene registrato uno o due secondi dopo essere stato ripreso
 # (il nome del file è il secondo in cui si apre il segmento).
 ARRIVAL_LATENCY = 1
@@ -356,6 +356,8 @@ class Vision:
                     ack = await ws.receive_json(timeout=10)
                     if not ack.get("success"):
                         raise RuntimeError("Abbonamento ai movimenti non riuscito")
+                    # Keep this subscription independent of the motion event stream.
+                    await ws.send_json({"id": 2, "type": "subscribe_events", "event_type": "eac_vision_sirens"})
                     last_registry = time.monotonic()
                     while True:
                         timeout = max(1, 60 - (time.monotonic() - last_registry))
@@ -364,13 +366,16 @@ class Vision:
                         except asyncio.TimeoutError:
                             message = None
                         if message and message.get("type") == "event":
+                            if message.get("id") == 2:
+                                if hasattr(self, "controls"):
+                                    self.controls.alarm_event(message.get("event") or {})
+                                continue
                             data = message.get("event", {}).get("data", {})
                             entity = data.get("entity_id")
                             if entity == "input_boolean.eac_vision_solo_zone_ai" and getattr(self, "ai", None):
                                 self.ai.zone_sync.set()
-                            if (entity == "script.eac_vision_sirene" and hasattr(self, "controls")
-                                    and (data.get("new_state") or {}).get("state") == "on"):
-                                self.controls.interrupt_music()
+                            if entity in ("script.eac_vision_sirene","input_boolean.eac_vision_solo_zone_ai") and hasattr(self, "controls"):
+                                self.controls.alarm_state(entity, (data.get("new_state") or {}).get("state"))
                             if entity and entity.startswith("siren.") and hasattr(self, "controls"):
                                 self.controls.siren_change(entity, (data.get("old_state") or {}).get("state"),
                                                            (data.get("new_state") or {}).get("state"))

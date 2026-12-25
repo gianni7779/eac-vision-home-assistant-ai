@@ -1289,8 +1289,8 @@ async function groupSirens(start){
   $('sirens-on').disabled=true;
   $('sirens-result').textContent='Invio in corso…';
   try{
-    await request('api/cam/sirens?on='+(start?'1':'0'),{method:'POST',headers:{'X-EAC-Control':'sirens'}});
-    if(seq===sirensCommand)$('sirens-result').textContent=start?'Avvio inviato · 1 minuto':'Arresto inviato a tutte le sirene';
+    const result=await request('api/cam/sirens?on='+(start?'1':'0'),{method:'POST',headers:{'X-EAC-Control':'sirens'}});
+    if(seq===sirensCommand)$('sirens-result').textContent=start?'Avvio inviato · 1 minuto':result.stopped?'Ciclo fermato · Sirene spente in Home Assistant':'Arresto inviato · Conferma in attesa. Controlla in Home Assistant.';
   }catch(e){if(seq===sirensCommand)$('sirens-result').textContent='Comando non confermato. '+e.message}
   finally{if(seq===sirensCommand)$('sirens-on').disabled=false}
 }

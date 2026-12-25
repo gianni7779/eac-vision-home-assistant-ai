@@ -119,10 +119,10 @@ def aac_frames(wav=None, *, voice=None):
     return tuple(iter_hcnetsdk_talk_aac_frames(io.BytesIO(proc.stdout)))
 
 
-@lru_cache(maxsize=2)
-def alarm_frames(seconds):
+@lru_cache(maxsize=4)
+def alarm_frames(seconds, sweep=False):
     from controls import alarm_wave
-    return aac_frames(alarm_wave(seconds))[:int(seconds/.064)]
+    return aac_frames(alarm_wave(seconds, sweep))[:int(seconds/.064)]
 
 
 def talk_error(exc):
@@ -196,6 +196,12 @@ def transmit(source, serial, frames, stop, deadline, *, retry=False, on_first=No
                     # The group owns its pre-roll and pacing. Never retry a partially played track.
                     attempted = True
                     return group_send(channel.send_audio)
+                if stop.is_set() or time.monotonic() >= deadline:
+                    # The stop may race the handshake. Some cameras lose the live
+                    # feed after a completely empty call. Never send an alarm frame.
+                    attempted = True
+                    channel.send_audio(bytes.fromhex("fff16040017ffc01182007"))
+                    return "stopped", "Voce arrestata"
                 start = time.monotonic()
                 for frame in frames:
                     if stop.is_set() or time.monotonic() >= deadline:

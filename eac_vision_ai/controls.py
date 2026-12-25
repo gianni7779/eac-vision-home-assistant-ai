@@ -57,7 +57,7 @@ def _mac(value: str) -> str:
     return v if len(v) == 12 else ""
 
 
-def alarm_wave(seconds: int) -> bytes:
+def alarm_wave(seconds: int, sweep: bool = False) -> bytes:
     """Mono alarm for the camera speaker, bounded even if HA or the network drops."""
     if seconds not in (3, 60):
         raise ValueError("Durata sirena non valida")
@@ -66,10 +66,19 @@ def alarm_wave(seconds: int) -> bytes:
     with wave.open(data, "wb") as wav:
         wav.setparams((1, 2, 8000, 0, "NONE", "NONE"))
         block = bytearray()
-        for hz in (820, 1180):
-            for i in range(4000):
-                envelope = min(1., i / 80, (3999 - i) / 80)
-                block.extend(struct.pack("<h", int(22000 * envelope * math.sin(math.tau * hz * i / 8000))))
+        if sweep:
+            # One rising/falling cycle with a short gap, inside the voice passband.
+            phase = 0.
+            for i in range(8000):
+                hz = 650 + 1050 * max(0., 1 - abs(i - 3520) / 3520)
+                phase += math.tau * hz / 8000
+                envelope = max(0., min(1., i / 80, (7039 - i) / 80))
+                block.extend(struct.pack("<h", int(22000 * envelope * math.sin(phase))))
+        else:
+            for hz in (820, 1180):
+                for i in range(4000):
+                    envelope = min(1., i / 80, (3999 - i) / 80)
+                    block.extend(struct.pack("<h", int(22000 * envelope * math.sin(math.tau * hz * i / 8000))))
         wav.writeframes(bytes(block) * seconds)
     return data.getvalue()
 
@@ -245,6 +254,11 @@ class Controls:
         self.tone_status: dict[str, str] = {}
         self.whistle_cache: dict[str, tuple[float, dict]] = {}
         self.speaker_stop_at = -10.0
+        self.group_run = 0
+        self.group_started = 0
+        self.group_ack = None
+        self.group_auto = False
+        self.group_entities = set()
         self._talk_cache: dict[str, tuple[float, str]] = {}
         self._cloud: tuple[float, dict | None] = (0.0, None)
         self._cloud_session: tuple[float, str] = (0.0, "")
@@ -1097,6 +1111,11 @@ class Controls:
                 stop.set()
         if cid is None:
             self.speaker_stop_at = time.monotonic()
+            self.group_run = 0
+            self.group_auto = False
+            if self.group_ack:
+                self.group_ack.cancel()
+                self.group_ack = None
         for name, (stop, _) in list(self.tones.items()):
             if cid is None or cid == name:
                 stop.set()
@@ -1105,9 +1124,107 @@ class Controls:
         if self.music:
             self.music.stop("MP3 interrotto per dare priorità all’antifurto.")
 
+    def alarm_event(self, event):
+        """Only accept a fresh request from the running, matching HA script."""
+        data = event.get("data") or {}
+        if not isinstance(data, dict):
+            return
+        script = self.v.states.get("script.eac_vision_sirene", {})
+        context = (event.get("context") or {}).get("id")
+        if not context or context != (script.get("context") or {}).get("id") or script.get("state") != "on":
+            return
+        action, run = data.get("command"), data.get("run")
+        if type(run) is not int or not -500 <= int(time.time()*1000)-run <= 3000:
+            return
+        if action == "ferma":
+            self.stop_tones()
+            return
+        if action not in ("avvia", "antifurto", "verifica") or run <= self.group_started:
+            return
+        if action == "antifurto" and self.v.states.get("input_boolean.eac_vision_solo_zone_ai", {}).get("state") != "on":
+            return
+        if self.group_run and int(time.time()*1000)-self.group_run > 61000:
+            self.stop_tones()
+            self.speaker_stop_at = -10.0
+        if action != "verifica" and (time.monotonic()-self.speaker_stop_at < 4 or self.group_run):
+            return
+        targets, sweep = data.get("targets"), data.get("sweep")
+        if not all(isinstance(g, list) and len(g) <= 16 and
+                   all(isinstance(x, str) and re.fullmatch(r"siren\.[a-z0-9_]+", x) for x in g)
+                   for g in (targets, sweep)) or not targets or not set(sweep) <= set(targets):
+            return
+        selected = {}
+        for cid, _ in self.v.configured():
+            entity = self.quick(cid)["siren"]
+            if entity in targets and self.local_voice(cid):
+                selected.setdefault(entity, cid)
+        if action == "verifica":
+            # Check the mapping and acknowledgement only. No audio or device commands.
+            if not self.group_run:
+                self.group_ack = asyncio.create_task(self._ack_group(run, list(selected), True))
+            return
+        self.interrupt_music()
+        self.group_auto = action == "antifurto"
+        self.group_run = self.group_started = run
+        self.group_entities = set(targets)
+        deadline = time.monotonic() + min(60., 60. + run/1000 - time.time())
+        ready = {}
+        for entity, cid in selected.items():
+            if cid in self.tones or cid in self.audio_test:
+                continue
+            ready[entity] = threading.Event()
+            self.start_tone(cid, group=(entity in sweep, deadline, ready[entity]))
+        self.group_ack = asyncio.create_task(self._collect_group(run, ready, selected))
+
+    async def _collect_group(self, run, ready, selected):
+        # HA handles only cameras that never accepted their first local frame.
+        until = time.monotonic() + 4.5
+        while time.monotonic() < until and self.group_run == run:
+            if all(flag.is_set() or selected[e] not in self.tones for e, flag in ready.items()):
+                break
+            await asyncio.sleep(.05)
+        if self.group_run != run:
+            return
+        sent = []
+        for entity, flag in ready.items():
+            if flag.is_set() and selected[entity] in self.tones:
+                sent.append(entity)
+            else:
+                self.stop_tones(selected[entity])
+        await self._ack_group(run, sent, False)
+
+    async def _ack_group(self, run, names, check):
+        body = {"state": str(len(names)), "attributes": {"run": run, "confirmed": names,
+                "check": check, "friendly_name": "EAC Vision · Ultima risposta sirene LAN"}}
+        try:
+            async with self.v.session.post(self.ha_rest + "/states/sensor.eac_vision_riscontro_sirene",
+                    headers={"Authorization":"Bearer "+self.v.token}, json=body,
+                    timeout=aiohttp.ClientTimeout(total=1.5)) as res:
+                if res.status in (200, 201):
+                    return
+        except (aiohttp.ClientError, TimeoutError):
+            pass
+        print("Riscontro sirene LAN non consegnato a Home Assistant", flush=True)
+
+    def alarm_state(self, entity, state):
+        if entity == "script.eac_vision_sirene":
+            if state == "on":
+                self.interrupt_music()
+            elif self.group_run:
+                self.stop_tones()
+        if entity == "input_boolean.eac_vision_solo_zone_ai" and state != "on" and self.group_auto:
+            self.stop_tones()
+
     def siren_change(self, entity: str, old: str, new: str) -> None:
         # Only react to real transitions, never to an HA startup or state restore.
         if old == new or not entity.startswith("siren."):
+            return
+        if entity in self.group_entities and (self.group_run or time.time()-self.group_started/1000 < 65):
+            # Native fallback must never create a second 60-second speaker task.
+            if new == "on":
+                for cid, _ in self.v.configured():
+                    if self.quick(cid)["siren"] == entity:
+                        self.stop_tones(cid)
             return
         if new == "on" and (old != "off" or time.monotonic() - self.speaker_stop_at < 4):
             return
@@ -1127,13 +1244,13 @@ class Controls:
                 self.stop_tones(cid)
             return
 
-    def start_tone(self, cid: str, seconds: int = 60) -> asyncio.Task | None:
+    def start_tone(self, cid: str, seconds: int = 60, *, group=None) -> asyncio.Task | None:
         if cid in self.tones:
             return None
         if cid in self.voices:
             self.voices[cid].set()
         stop = asyncio.Event()
-        task = asyncio.create_task(self._play_tone(cid, seconds, stop))
+        task = asyncio.create_task(self._play_tone(cid, seconds, stop, group))
         self.tones[cid] = (stop, task)
         return task
 
@@ -1159,11 +1276,11 @@ class Controls:
         except (TimeoutError, aiohttp.ClientError, AttributeError, TypeError, ValueError):
             return 0
 
-    async def _play_tone(self, cid, seconds, stop):
+    async def _play_tone(self, cid, seconds, stop, group=None):
         path = None
         dest = None
         ok = False
-        deadline = time.monotonic() + seconds
+        deadline = group[1] if group else time.monotonic() + seconds
         local_reason = ""
         try:
             link = self.local_voice(cid) if seconds == 60 else None
@@ -1173,13 +1290,16 @@ class Controls:
                 attempted = False
                 try:
                     async with self.prepare_alarm:
-                        frames = await asyncio.to_thread(ezspeaker.alarm_frames, seconds)
+                        if stop.is_set() or gate.is_set():
+                            return False
+                        frames = await asyncio.to_thread(ezspeaker.alarm_frames, seconds, bool(group and group[0]))
                     async with self.audio_lock.setdefault(cid, asyncio.Lock()):
                         if stop.is_set() or gate.is_set():
                             return False
                         attempted = True
+                        extra = {"on_first":group[2].set} if group else {}
                         outcome, local_reason = await asyncio.to_thread(ezspeaker.transmit, *link,
-                                frames, gate, deadline, retry=True)
+                                frames, gate, deadline, retry=True, **extra)
                     if outcome != "unopened":
                         self.tone_status[cid] = local_reason
                         return outcome in ("sent","stopped")
@@ -1194,6 +1314,9 @@ class Controls:
                     self.alarm_aac.pop(cid, None)
                 if stop.is_set() or time.monotonic() >= deadline:
                     return False
+            if group:
+                self.tone_status[cid] = local_reason or "Canale LAN non disponibile"
+                return False
             if not self.talk_codec(cid):
                 self.reset_speaker(cid)
             codec = await self.probe_talk(cid)
@@ -1507,21 +1630,39 @@ def add_routes(app: web.Application, controls_of, cid_of, prefix: str = "/eacnvr
         c = controls_of(request)
         start = values == ["1"]
         script = "script.eac_vision_sirene"
-        if start:
-            c.interrupt_music()
-            c.speaker_stop_at = -10.0
-        else:
+        requested = time.monotonic()
+        if not start:
+            # Signal all running audio threads before waiting for a slow HA call.
             c.stop_tones()
         async with c.group_commands:
             state = c.v.states.get(script, {}).get("state")
             if start and state not in ("on", "off"):
                 raise web.HTTPConflict(text="Script EAC Vision Sirene non disponibile in Home Assistant")
-            if start and state == "on":
+            if start and (state == "on" or c.group_run or requested <= c.speaker_stop_at):
                 raise web.HTTPConflict(text="Ciclo sirene già in corso")
+            if start:
+                c.interrupt_music()
+                c.speaker_stop_at = -10.0
+            else:
+                c.stop_tones()
             # Restart the dedicated HA script with an explicit stop. Turning off
             # the script itself would cancel its timer and leave sirens sounding.
             await c.call("script", "turn_on", {"entity_id": script,
                          "variables": {"comando": "avvia" if start else "ferma"}})
+        if not start:
+            # Only report a confirmed stop once the HA timer and speaker tasks are gone.
+            check_entities = c.group_entities or {c.quick(cid)["siren"] for cid,_ in c.v.configured()
+                                                 if c.quick(cid)["siren"]}
+            def stopped():
+                return (not c.tones and not c.alarm_aac and not c.audio_test and not c.group_run
+                        and c.v.states.get(script, {}).get("state") == "off"
+                        and bool(check_entities)
+                        and all(c.v.states.get(entity, {}).get("state") == "off" for entity in check_entities))
+            for _ in range(25):
+                if stopped() or script not in c.v.states:
+                    break
+                await asyncio.sleep(.1)
+            return web.json_response({"ok": True, "stopped": stopped()})
         return web.json_response({"ok": True})
 
     async def siren(request):
