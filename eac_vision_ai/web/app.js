@@ -940,7 +940,7 @@ function preloadNextRecording(index){
 }
 function showRecordingState(message) {
   recordingSegments=[];recordingEvents=[];recordingNoise=[];stopRecordingPlayback();
-  $('record-events-list').replaceChildren();$('record-events-count').textContent='0';
+  archiveStrip.load([]);
   $('record-count').textContent='Nessun video';
   $('record-summary').textContent=message;
   $('timeline-coverage').replaceChildren();
@@ -985,7 +985,7 @@ function renderRecordingTimeline() {
     const at=new Date(event.start),second=at.getHours()*3600+at.getMinutes()*60+at.getSeconds();
     const mark=document.createElement('button');mark.type='button';mark.className='timeline-event '+event.label;
     mark.style.left=(second/86400*100)+'%';mark.title=event.label+' · '+clockText(second,true);mark.setAttribute('aria-label','Vai al rilevamento '+event.label+' delle '+clockText(second,true));
-    mark.addEventListener('click',click=>{click.stopPropagation();seekRecording(second)});
+    mark.addEventListener('click',click=>{click.stopPropagation();archiveStrip.mark(event)});
     events.append(mark);
   }
   for(let hour=0;hour<24;hour++){
@@ -1001,23 +1001,110 @@ function renderRecordingTimeline() {
   $('record-count').textContent=`${Math.floor(minutes/60)} h ${String(minutes%60).padStart(2,'0')} min`;
   $('record-summary').textContent=`Il blu indica le ore disponibili. ${recordingEvents.length} eventi AI in questo giorno. Durante la visione, il video prosegue automaticamente.`;
   $('record-day-label').textContent=$('record-day').value;
-  renderRecordingEvents();
 }
-function renderRecordingEvents(){
-  const list=$('record-events-list');list.replaceChildren();
-  const events=[...recordingEvents].sort((a,b)=>a.start-b.start);
-  $('record-events-count').textContent=String(events.length);
-  if(!events.length){const empty=document.createElement('p');empty.className='muted';empty.textContent='Nessun rilevamento in questo giorno.';list.append(empty);return}
-  for(const event of events){
-    const at=new Date(event.start),second=at.getHours()*3600+at.getMinutes()*60+at.getSeconds();
-    const button=document.createElement('button');button.type='button';button.className='record-event-button';
-    const icon=document.createElement('span');icon.className='record-event-icon '+event.label;icon.textContent=({persona:'●',animale:'◆',veicolo:'■'})[event.label]||'•';
-    const title=document.createElement('strong');title.textContent=({persona:'Persona',animale:'Animale',veicolo:'Veicolo'})[event.label]||event.label||'Rilevamento';
-    const time=document.createElement('small');time.textContent=clockText(second,true)+(Number(event.score)>0?' · '+Math.round(event.score*100)+'%':'');
-    button.append(icon,title,time);button.setAttribute('aria-label','Riproduci rilevamento '+title.textContent+' delle '+clockText(second,true));
-    button.addEventListener('click',()=>seekRecording(Math.max(0,second-5)));list.append(button);
+// Navigazione locale ai filmati del giorno. Lo scorrimento è solo orizzontale.
+const archiveStrip=(()=>{
+  const list=$('record-events-list'),filter=$('record-event-kind'),panel=$('record-events');
+  const first=$('record-event-first'),prev=$('record-event-prev'),next=$('record-event-next'),last=$('record-event-last');
+  const labels={persona:'Persona',animale:'Animale',veicolo:'Veicolo'};
+  let all=[],items=[],selected=-1;
+  function second(event){
+    const t=new Date(event.start);
+    return t.getHours()*3600+t.getMinutes()*60+t.getSeconds()+t.getMilliseconds()/1000;
   }
-}
+  function focus(index,reveal=true){
+    if(selected>=0)list.children[selected]?.removeAttribute('aria-current');
+    selected=index;
+    const n=items.length;
+    $('record-events-count').textContent=index<0?String(n):(index+1)+' / '+n;
+    first.disabled=prev.disabled=!n||index===0;
+    last.disabled=next.disabled=!n||index===n-1;
+    const b=list.children[index];
+    if(!b)return;
+    b.setAttribute('aria-current','true');
+    // scrollIntoView sposterebbe anche la pagina e il video.
+    if(reveal){
+      const x=b.offsetLeft-list.scrollLeft;
+      if(x<0||x+b.offsetWidth>list.clientWidth){
+        list.scrollLeft=b.offsetLeft-(list.clientWidth-b.offsetWidth)/2;
+      }
+    }
+  }
+  function choose(i){
+    const ev=items[i];if(!ev)return;
+    focus(i);
+    const at=second(ev);
+    const covers=t=>recordingSegments.find(s=>clipClock(s)<=t&&t<clipClock(s)+Number(s.dur));
+    const clip=covers(at);
+    if(!clip){toast('Video non disponibile a quest’ora');return}
+    const from=Math.max(0,at-5);
+    clearTimeout(eventRetryTimer);preferredRecordingSecond=null;
+    seekRecording(covers(from)?from:clipClock(clip),true);
+  }
+  function step(dir){
+    if(!items.length)return;
+    if(selected>=0){choose(selected+dir);return}
+    if(recordingIndex<0||!recordingSegments[recordingIndex]){choose(dir<0?items.length-1:0);return}
+    const now=clipClock(recordingSegments[recordingIndex])+$('playback').currentTime;
+    if(dir>0){
+      const index=items.findIndex(e=>second(e)>=now);
+      choose(index<0?items.length-1:index);
+    }else{
+      let i=items.length-1;
+      while(i>0&&second(items[i])>now)i--;
+      choose(i);
+    }
+  }
+  function render(){
+    items=all.filter(e=>!filter.value||e.label===filter.value);
+    panel.hidden=!all.length;
+    const rows=document.createDocumentFragment();
+    for(const [i,event] of items.entries()){
+      const button=document.createElement('button');button.type='button';button.className='record-event-button';
+      const title=document.createElement('strong'),icon=document.createElement('i');
+      icon.className='event-key '+event.label;
+      title.append(icon,labels[event.label]);
+      const time=document.createElement('span');time.textContent=clockText(second(event),true);
+      const info=document.createElement('small');
+      const duration=Math.round((event.end-event.start)/1000);
+      info.textContent=[duration>0?(duration>=60?Math.floor(duration/60)+' min '+duration%60+' s':duration+' s'):'',
+        event.score>0?Math.round(event.score*100)+'%':''].filter(Boolean).join(' · ');
+      button.append(title,time,info);
+      button.setAttribute('aria-label','Riproduci '+labels[event.label]+' delle '+time.textContent+' '+info.textContent);
+      button.onclick=()=>choose(i);
+      rows.append(button);
+    }
+    list.replaceChildren(rows);
+    if(!items.length&&all.length)list.textContent='Nessun evento per questo filtro.';
+    focus(-1);
+    list.scrollLeft=list.scrollWidth;
+  }
+  first.onclick=()=>choose(0);prev.onclick=()=>step(-1);
+  next.onclick=()=>step(1);last.onclick=()=>choose(items.length-1);
+  filter.onchange=render;
+  list.addEventListener('keydown',e=>{
+    if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;
+    e.preventDefault();
+    let i=Array.prototype.indexOf.call(list.children,e.target);
+    if(e.key==='Home')i=0;
+    else if(e.key==='End')i=items.length-1;
+    else i+=e.key==='ArrowRight'?1:-1;
+    if(items[i]){choose(i);list.children[i].focus({preventScroll:true})}
+  });
+  return {
+    load(events){
+      filter.value='';
+      all=events.filter(e=>Object.hasOwn(labels,e.label)&&Number.isFinite(e.start)).sort((a,b)=>a.start-b.start||String(a.id).localeCompare(String(b.id)));
+      render();
+    },
+    clearSelection(){if(selected!==-1)focus(-1)},
+    mark(event){
+      if(filter.value&&filter.value!==event.label){filter.value='';render()}
+      choose(items.indexOf(event));
+    }
+  };
+})();
+
 function renderNoiseTimeline(){
   const layer=$('timeline-noise');layer.replaceChildren();
   const bins=new Map();
@@ -1059,7 +1146,8 @@ function playRecording(index, offset=0) {
   }else{video.src=url;video.load()}
   preloadNextRecording(index);
 }
-function seekRecording(seconds) {
+function seekRecording(seconds,fromEvent=false) {
+  if(!fromEvent)archiveStrip.clearSelection();
   if(!recordingSegments.length){toast('Nessuna registrazione disponibile a quest’ora');return}
   const target=Math.max(0,Math.min(86399,seconds));
   let index=recordingSegments.findIndex(s=>clipClock(s)<=target&&target<clipClock(s)+s.dur);
@@ -1117,6 +1205,7 @@ async function loadRecordings() {
   const daySelect=$('record-day');
   if(!select.value){daySelect.replaceChildren();renderRecordingProtection();showRecordingState('Configura una telecamera ONVIF per vedere le registrazioni.');return}
   const token=++recordingLoad;
+  archiveStrip.load([]);
   try{
     const days=await request('api/days/'+encodeURIComponent(select.value));
     if(token!==recordingLoad)return;
@@ -1135,6 +1224,7 @@ async function loadSegments() {
   const cid=$('record-cam').value,day=$('record-day').value,token=++recordingLoad;
   renderRecordingProtection();
   stopRecordingPlayback();
+  archiveStrip.load([]);
   recordingEvents=[];recordingNoise=[];$('timeline-events').replaceChildren();$('timeline-noise').replaceChildren();
   if(!cid||!day){showRecordingState('Nessuna registrazione disponibile. Controlla che la registrazione continua e il disco siano attivi.');return}
   try{
@@ -1144,7 +1234,7 @@ async function loadSegments() {
     recordingEvents=[];
     request('api/ai/events?cam='+encodeURIComponent(cid)+'&day='+encodeURIComponent(day)).then(events=>{
       if(token!==recordingLoad || page!=='recordings')return;
-      recordingEvents=events;renderRecordingTimeline();
+      recordingEvents=events;archiveStrip.load(events);renderRecordingTimeline();
     }).catch(()=>{});
     if(!recordingSegments.length){showRecordingState(preferredRecordingSecond!=null?'Il video dell’evento è in preparazione…':'Nessuna registrazione completata in questo giorno.');if(preferredRecordingSecond!=null)scheduleEventRecordingRetry();return}
     renderRecordingTimeline();
@@ -1421,11 +1511,12 @@ for(const [id,step] of [['record-prev',1],['record-next',-1]])$(id).addEventList
 });
 $('timeline-preview-video').addEventListener('loadedmetadata',()=>{try{$('timeline-preview-video').currentTime=previewOffset}catch{}});
 $('record-timeline').addEventListener('pointerdown',event=>{
-  if(event.button!==0)return;
+  if(event.button!==0||event.target.closest('.timeline-event'))return;
   previewDragging=true;previewRecording(timelineSecond(event));
   event.currentTarget.setPointerCapture(event.pointerId);event.preventDefault();
 });
 $('record-timeline').addEventListener('pointermove',event=>{
+  if(!previewDragging&&event.target.closest('.timeline-event')){hideRecordingPreview();return}
   if(previewDragging||event.pointerType==='mouse')previewRecording(timelineSecond(event));
 });
 $('record-timeline').addEventListener('pointerup',event=>{

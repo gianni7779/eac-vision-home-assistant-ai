@@ -60,15 +60,79 @@ body:not(.live-mode) #topbar { background:#0b1828cc; backdrop-filter:blur(14px);
 #player-empty strong { color:#ecf8ff; }
 #player-empty small { font-size:.8rem; }
 .timeline-panel { padding:20px; }
-.record-events { padding:20px; margin-top:14px; }
-.record-events h2 { margin:6px 0 0; font-size:1.15rem; }
-.record-events-list { display:flex; flex-wrap:wrap; gap:9px; margin-top:14px; }
-.record-event-button { display:flex; align-items:center; gap:9px; min-height:46px; padding:8px 12px; border:1px solid #2a4a6a; border-radius:11px; background:#0b1828; color:var(--text); cursor:pointer; }
-.record-event-button:hover,.record-event-button:focus-visible { border-color:var(--cyan); background:#18314d; }
-.record-event-button small { color:#a7cbde; font-variant-numeric:tabular-nums; }
-.record-event-icon { font-size:.8rem; color:#ffae35; }
-.record-event-icon.animale { color:#70df7c; }
-.record-event-icon.veicolo { color:#bc91ff; }
+.record-workspace > * { min-width:0; }
+#record-events { margin-top:10px; min-width:0; }
+#record-events[hidden] { display:none; }
+.record-event-nav,.record-event-nav label,.record-arrows { display:flex; align-items:center; gap:7px; }
+.record-event-nav { justify-content:space-between; flex-wrap:wrap; }
+.record-event-nav label { font-size:.88rem; font-weight:650; color:#d5efff; margin:0; }
+.record-event-nav select { min-height:38px; width:auto; padding:5px 8px; margin:0; background:#0b1828; border:1px solid #2a4a6a; border-radius:10px; color:#a4eaff; }
+#record-events-count { color:#b4cadf; font-size:.8rem; font-variant-numeric:tabular-nums; white-space:nowrap; margin-right:auto; }
+.record-arrows { gap:5px; }
+.record-arrows button { display:grid; place-items:center; height:40px; min-width:40px; padding:0; font:500 24px/1 system-ui; color:#84e6ff; background:#143048; border:1px solid #26516b; border-radius:10px; }
+.record-arrows button:disabled { opacity:.38; cursor:default; }
+.record-events-list { display:flex; flex-flow:row nowrap; position:relative; gap:8px; overflow-x:auto; overflow-y:hidden; padding:4px 1px 5px; margin-top:4px; overscroll-behavior-x:contain; scrollbar-width:thin; scrollbar-color:#34607a transparent; color:#9cb7ce; font-size:.87rem; }
+.record-event-button { display:grid; text-align:left; align-content:center; gap:4px; flex:0 0 136px; height:82px; padding:8px 11px; border:1px solid #2a4a6a; border-radius:12px; background:#0b1828; color:#f5fbff; }
+.record-event-button strong { display:flex; gap:7px; align-items:center; font-size:.82rem; }
+.record-event-button span { font:700 1.03rem/1.1 ui-monospace,monospace; }
+.record-event-button small { font-size:.7rem; min-height:13px; font-variant-numeric:tabular-nums; color:#abc3dc; }
+.record-event-button[aria-current=true],.record-event-button:focus-visible,.record-event-button:hover { border-color:#4cdafa; background:#10334a; }
+.record-event-button[aria-current=true] span { color:#69e0ff; }
+.record-event-button[aria-current=true] strong:after { content:'✓'; color:#69e0ff; margin-left:auto; }
+.record-event-button:focus-visible { outline-offset:-3px; }
+#recordings-page { padding-top:74px; }
+#recordings-page .section-head { flex-direction:row; align-items:center; gap:8px; margin-bottom:10px; }
+#recordings-page .section-head h1 { font-size:1.28rem; line-height:1.3; margin:0; }
+#recordings-page .section-head p,#recordings-page .eyebrow { display:none; }
+#recordings-page .record-controls { margin-bottom:10px; padding:10px 14px; gap:8px; }
+#recordings-page .record-controls label { min-width:140px; }
+#recordings-page .record-controls label:nth-child(2) { min-width:216px; }
+#recordings-page .player-heading { min-height:0; margin-bottom:8px; }
+#recordings-page #playback-title { margin:0; padding:0; font-size:.86rem; }
+#recordings-page .record-player { padding:12px; }
+#recordings-page .record-event-nav label { flex-direction:row; }
+#recordings-page .video-wrap { width:100%; min-width:0; max-height:clamp(200px,calc(100dvh - 435px),720px); }
+#recordings-page .video-wrap video { position:absolute; inset:0; }
+@media(max-width:1180px) {
+  #recordings-page .record-workspace { grid-template-columns:minmax(0,1fr); }
+  #recordings-page .video-wrap { max-height:46vh; }
+}
+@media(min-width:950px) and (max-width:1180px) {
+  #recordings-page .record-workspace { grid-template-columns:minmax(0,1.35fr) minmax(338px,1fr); gap:10px; }
+  #recordings-page .record-hours { grid-template-columns:repeat(6,minmax(0,1fr)); }
+}
+@media(max-width:815px) {
+  #recordings-page .record-controls { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:6px; padding:10px; }
+  #recordings-page .record-controls label { min-width:0; }
+  #recordings-page .record-controls label:nth-child(-n+2) { grid-column:1/-1; display:grid; grid-template-columns:83px minmax(0,1fr); align-items:center; gap:5px; }
+  #recordings-page .record-controls label:nth-child(3){ display:grid; grid-template-columns:83px minmax(0,1fr); gap:5px; align-items:center; }
+  #recordings-page .record-controls input,#recordings-page .record-controls select,#recordings-page .record-controls button { min-width:0; min-height:37px; margin:0; padding:6px; font-size:.82rem; }
+  #recordings-page .record-controls #record-time { width:100%; }
+  #recordings-page .record-controls #record-protect { max-width:142px; }
+  #recordings-page .record-controls .day-controls { min-width:0; }
+  #recordings-page .record-controls .day-controls button { min-width:32px; }
+  #recordings-page .record-controls #record-day { min-width:0; width:100%; }
+  #recordings-page .record-event-nav label span { display:none; }
+  .record-arrows button { min-width:34px; }
+  .record-arrows { gap:3px; }
+  #record-events-count { font-size:.75rem; }
+  .record-event-nav { gap:4px; }
+  .record-event-nav select { max-width:90px; padding:4px; }
+  .record-event-button { flex-basis:125px; }
+}
+@media(max-width:560px) {
+  #recordings-page .record-controls label:nth-child(3){ display:flex; flex-direction:column; gap:3px; align-items:stretch; }
+  #recordings-page .record-player-tools { flex-wrap:nowrap; overflow-x:auto; }
+  #recordings-page .record-player-tools>* { flex:none; }
+}
+@media(max-width:365px) {
+  #recordings-page .record-controls label:nth-child(-n+2){ grid-template-columns:minmax(0,1fr); }
+  .record-event-nav { display:grid; grid-template-columns:auto minmax(0,1fr); }
+  .record-arrows { grid-column:1/-1; }
+  .record-arrows button { flex:1; }
+  #record-events-count { margin-left:auto; margin-right:6px; }
+}
+
 .timeline-heading { display:flex; justify-content:space-between; align-items:center; gap:12px; }
 .timeline-heading h2 { font-size:1.25rem; margin:6px 0 0; }
 #timeline-clock { font-size:1.5rem; font-variant-numeric:tabular-nums; }

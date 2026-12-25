@@ -1,3 +1,7 @@
+## 0.2.73
+
+Nelle registrazioni i rilevamenti sono in una sola fila sotto il video. Puoi scorrerli di lato, filtrarli per tipo e saltare al primo, al precedente, al successivo o all’ultimo senza spostare la pagina. La sezione Eventi AI rimane invariata.
+
 ## 0.2.72
 
 Gli avvisi di rilevamento aggiornano la campanella nella barra superiore senza coprire le dirette. Aprila per vedere gli ultimi 30 avvisi, andare alla diretta o rivedere la registrazione. Le immagini si caricano solo su richiesta. Lo storico completo resta in Eventi AI.
