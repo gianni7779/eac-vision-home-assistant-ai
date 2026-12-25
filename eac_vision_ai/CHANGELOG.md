@@ -1,3 +1,7 @@
+## 0.2.72
+
+Gli avvisi di rilevamento aggiornano la campanella nella barra superiore senza coprire le dirette. Aprila per vedere gli ultimi 30 avvisi, andare alla diretta o rivedere la registrazione. Le immagini si caricano solo su richiesta. Lo storico completo resta in Eventi AI.
+
 ## 0.2.71
 
 Indice delle registrazioni più compatto, lettura degli orari in un solo passaggio e barra web alleggerita. Conservazione e formati video invariati.

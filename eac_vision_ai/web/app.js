@@ -141,6 +141,7 @@ function chooseLiveTile(id) {
 // Fire TV remotes provide directional keys, not drag-and-drop. While the
 // existing "Sposta" mode is active, each arrow swaps the focused tile.
 document.addEventListener('keydown', event => {
+  if ($('alerts-panel')?.open) return;
   if (!reorderMode || page !== 'live' || detailCamId) return;
   const delta = ({ArrowLeft:-1, ArrowUp:-1, ArrowRight:1, ArrowDown:1})[event.key];
   if (!delta) return;
@@ -1369,6 +1370,7 @@ $('detail-stage').addEventListener('wheel',event=>{
 },{passive:false});
 $('detail-stage').addEventListener('dblclick',event=>{event.preventDefault();setDetailZoom(detailZoom>1?1:2)});
 document.addEventListener('keydown',event=>{
+  if ($('alerts-panel')?.open) return;
   if(!detailCamId)return;
   if(event.key==='Escape'&&!document.fullscreenElement){event.preventDefault();closeCameraDetail()}
   if(event.key==='ArrowLeft'){event.preventDefault();changeDetailCamera(-1)}
@@ -1500,69 +1502,6 @@ window.addEventListener('resize',()=>{clampDetailPan();applyDetailTransform();if
 setPage(['live','recordings','events','settings'].includes(new URLSearchParams(location.search).get('page'))?new URLSearchParams(location.search).get('page'):'live');update();setInterval(update,10000);setInterval(()=>{if(page==='live')for(const image of document.querySelectorAll('.tile-snapshot'))image.src=image.src.replace(/([?&])t=\d+/, '$1t='+Date.now())},30000);
 setInterval(loadNoise,30000);
 
-/* Avviso a schermo dei rilevamenti: card in basso a destra con la foto; il tocco apre il live della camera. */
-const detectionToastEnabled=()=>localStorage.getItem('eac-detection-toast')!=='0';
-const alertKey='eac-alerts-v48-'+location.pathname.replace(/\/api\/hassio_ingress\/[^/]+/,'/ingress');
-let alertState={after:0,pending:[]}, polling=false, detectionToastTimer;
-function readAlerts(){
-  try{const state=JSON.parse(localStorage.getItem(alertKey));if(state&&Array.isArray(state.pending))alertState=state}catch{}
-}
-function saveAlerts(){try{localStorage.setItem(alertKey,JSON.stringify(alertState))}catch{}}
-function eligibleAlert(e){
-  const normal=detectionToastEnabled();
-  return e.zones_only ? e.label==='persona' && (normal||localStorage.getItem('eac-zone-alerts')==='1') : normal;
-}
-function renderAlerts(){
-  if(document.hidden)return;
-  readAlerts();
-  if(document.getElementById('detection-toast-card'))return;
-  const batch=alertState.pending.splice(0,7).filter(eligibleAlert);
-  saveAlerts();
-  if(!batch.length)return;
-  const card=document.createElement('div');card.id='detection-toast-card';
-  Object.assign(card.style,{display:'flex',flexDirection:'column',alignItems:'stretch',maxHeight:'65vh',overflowY:'auto'});
-  function close(){clearTimeout(detectionToastTimer);card.remove();renderAlerts()}
-  for(const ev of batch){
-    const row=document.createElement('button');row.className='detection-toast-body';
-    Object.assign(row.style,{textAlign:'left',flexShrink:'0',width:'100%'});
-    const strong=document.createElement('strong');
-    strong.textContent=ev.zones_only?'Possibile intrusione':({persona:'Persona',veicolo:'Veicolo',animale:'Animale'})[ev.label]||'Movimento';
-    const small=document.createElement('small');small.textContent=ev.camName+' · '+new Date(ev.start).toLocaleTimeString('it-IT')+' · live';
-    row.append(strong,small);card.append(row);
-    row.onclick=()=>{setPage('live');openCameraDetail(ev.cam);close()};
-  }
-  document.body.append(card);
-  detectionToastTimer=setTimeout(close,batch.length>1?18000:10000);
-}
-async function scanAlerts(){
-  readAlerts();
-  for(let page=0;page<10;page++){
-    const events=await request('api/ai/events?limit=100&after_seq='+alertState.after);
-    readAlerts();
-    for(const ev of events){
-      if(!(ev.seq>alertState.after))continue;
-      if(eligibleAlert(ev))alertState.pending.push(ev);
-      alertState.after=ev.seq;
-    }
-    saveAlerts();renderAlerts();
-    if(events.length<100)break;
-  }
-}
-async function pollDetections(){
-  if(polling||document.hidden)return;
-  polling=true;
-  try{
-    if(navigator.locks)await navigator.locks.request(alertKey,{ifAvailable:true},lock=>lock?scanAlerts():null);
-    else await scanAlerts();
-  }catch{}finally{polling=false}
-}
-document.addEventListener('visibilitychange',pollDetections);
-setInterval(pollDetections,4000);pollDetections();
-
-$('zone-alerts').checked=localStorage.getItem('eac-zone-alerts')==='1';
-$('zone-alerts').onchange=e=>{localStorage.setItem('eac-zone-alerts',e.target.checked?'1':'0');renderAlerts()};
-$('detection-toast').checked=detectionToastEnabled();
-$('detection-toast').addEventListener('change',event=>{localStorage.setItem('eac-detection-toast',event.target.checked?'1':'0');renderAlerts()});
 // finestra o scheda abbandonata con un tasto PTZ premuto: si ferma subito
 window.addEventListener('blur',()=>{if(!ptzActive)return;const d=ptzActive;ptzActive='';for(const b of document.querySelectorAll('#detail-ptz button.pressed'))b.classList.remove('pressed');ptzMove(d,'stop')});
 
