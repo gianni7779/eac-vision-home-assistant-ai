@@ -1,3 +1,7 @@
+## 0.2.67
+
+Le plance di Home Assistant possono riutilizzare i live di EAC Vision tramite entità aggiuntive in sola lettura. Ogni collegamento richiede una chiave dedicata alla singola camera sulla rete interna delle app. La plancia riceve video e audio dal registratore e lascia libero l’altoparlante per Parla, MP3 e allarme. I profili ONVIF, i sensori e le zone esistenti restano invariati.
+
 ## 0.2.66
 
 Se una camera rifiuta la voce, il pannello web offre una verifica silenziosa durante un riavvio manuale da Home Assistant. La pausa riguarda la sola camera selezionata e scade entro 79 secondi. EAC sospende anche le richieste HLS già aperte e non riavvia la telecamera autonomamente.

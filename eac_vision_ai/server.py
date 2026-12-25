@@ -18,6 +18,7 @@ import controls
 import music
 from ai import VisionAI, hw_decode_args
 import hevcfix
+import ha_live
 
 HERE = Path(__file__).resolve().parent
 DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -1014,9 +1015,11 @@ async def main() -> None:
     await lan_runner.setup()
     # Match the sirens even when no viewer has opened the camera controls yet.
     v.tasks.append(asyncio.create_task(v.controls.refresh_devices()))
+    sharing = None
     try:
         await web.TCPSite(ingress_runner, "0.0.0.0", 8099).start()
         await web.TCPSite(lan_runner, "0.0.0.0", 8767).start()
+        sharing = await ha_live.start(v)
         stopper = asyncio.Event()
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGTERM, signal.SIGINT):
@@ -1036,6 +1039,8 @@ async def main() -> None:
             stop.set()
         v.controls.stop_tones()
         await asyncio.gather(*(task for _, task in list(v.controls.tones.values())), return_exceptions=True)
+        if sharing is not None:
+            await sharing.cleanup()
         await v.ai.stop()
         await v.stop()
         await lan_runner.cleanup()
