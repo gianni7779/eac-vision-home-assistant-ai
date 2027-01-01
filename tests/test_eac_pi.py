@@ -291,6 +291,42 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
                             [{"label": "persona", "score": .50, "box": [x, .1, .2, .7]}])
         self.assertEqual(len(detector.events()), 1)
 
+    async def test_person_static_box_ignores_motion_elsewhere(self):
+        detector = self.fresh_detector()
+        frame = np.zeros((360, 640, 3), np.uint8)
+        mask = np.zeros((90, 160), bool)
+        mask[:12, :14] = True
+        at = int(time.time() * 1000)
+        for i in range(6):
+            obj = dict(label="persona", score=.76, box=[.45 + .001*(i%2), .6, .07, .19])
+            detector.follow(self.cid, frame, mask, at + i * 1200, [obj])
+        self.assertFalse(detector.events())
+        self.assertFalse(detector.alert_page(0, 100))
+        # A real arrival at the same spot is still eligible immediately.
+        mask[56:69, 74:81] = True
+        detector.follow(self.cid, frame, mask, at + 7200, [obj])
+        self.assertEqual(len(detector.events()), 1)
+
+    async def test_person_fixed_boxes_cannot_share_motion(self):
+        detector = self.fresh_detector()
+        frame = np.zeros((360, 640, 3), np.uint8)
+        mask = np.zeros((90, 160), bool)
+        at = int(time.time()*1000)
+        for i, x in enumerate((.1, .1, .6, .1, .6)):
+            obj = dict(label="persona", score=.87, box=[x, .3, .1, .29])
+            detector.follow(self.cid, frame, mask, at + i * 500, [obj])
+        self.assertFalse(detector.events())
+
+    async def test_person_moving_beats_unrelated_static_box(self):
+        detector = self.fresh_detector()
+        mask = np.zeros((90, 160), bool)
+        mask[20:40, 100:120] = True
+        person = dict(label="persona", score=.78, box=[.6, .1, .2, .7])
+        fixed = dict(label="persona", score=.92, box=[.1, .1, .2, .7])
+        detector.follow(self.cid, np.zeros((360, 640, 3), np.uint8), mask,
+                        int(time.time()*1000), [fixed, person])
+        self.assertEqual([e["box"] for e in detector.events()], [person["box"]])
+
     def fresh_detector(self):
         self.vision.ai = ai.VisionAI(self.vision)
         detector = self.vision.ai
@@ -1699,6 +1735,25 @@ class VisionTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(runtime["tracks"])
         detector.follow(self.cid, frame, mask, at + 1200, outside[:1])
         self.assertEqual(len(detector.events()), 2)
+
+    async def test_zone_person_near_rail_needs_two_inside_samples(self):
+        detector = self.fresh_detector()
+        detector.set(dict(cam=self.cid, zone=[[.1,.1],[.3,.1],[.5,.9],[.1,.9]]))
+        detector.set_zones(True)
+        frame = np.zeros((360,640,3), np.uint8)
+        mask = np.ones((90,160), dtype=bool)
+        at = int(time.time()*1000)
+        # At y=.7 the sloping boundary is x=.45.
+        edge = dict(label="persona", score=.94, box=[.395,.1,.1,.6])
+        outside = dict(edge, box=[.41,.1,.1,.6])
+        for i, det in enumerate([outside, edge, outside]):
+            detector.follow(self.cid, frame, mask, at+i*500, [det])
+        self.assertFalse(detector.events())
+        self.assertFalse(detector.alert_page(0,100))
+        detector.follow(self.cid, frame, mask, at+8000, [edge])
+        self.assertFalse(detector.events())
+        detector.follow(self.cid, frame, mask, at+9000, [edge])
+        self.assertEqual(len(detector.alert_page(0,100)), 1)
 
     async def test_zone_filter_precedes_tracking_and_verification(self):
         detector = self.vision.ai = ai.VisionAI(self.vision)

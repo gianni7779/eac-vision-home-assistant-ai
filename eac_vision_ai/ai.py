@@ -435,13 +435,14 @@ def validate_zone(zone):
 ZONE_HELPER = "input_boolean.eac_vision_solo_zone_ai"
 
 
-def in_zone(zone, det):
+def in_zone(zone, det, *, margin=0.0):
     if not zone:
         return True
     x, y, w, h = det["box"]
     # Ground contact in normalized full-frame coordinates, including zoom checks.
     point = (float(x + w / 2), float(min(1., y + h)))
-    return cv2.pointPolygonTest(np.asarray(zone_points(zone), dtype=np.float32), point, False) >= 0
+    return cv2.pointPolygonTest(np.asarray(zone_points(zone), dtype=np.float32),
+                                point, margin > 0) >= margin
 
 
 class VisionAI:
@@ -1132,14 +1133,32 @@ class VisionAI:
                     matches = [d for d in matches if id(d) in travelling or not parked(memory, label, d["box"])]
                 if not matches:
                     continue
-            best = max(matches, key=lambda d: d["score"])
+            # Reuse the existing 160x90 mask. A fixed high-score object must
+            # not hide someone else entering the scene.
+            if label == "persona":
+                local = [d for d in matches if moving_in_box(mask, d["box"])]
+                best = max(local or matches, key=lambda d: d["score"])
+                local_motion = bool(local)
+                # Large, slow people may already have stopped between samples.
+                # Preserve the existing short motion hold for them only when
+                # there is no competing movement elsewhere in this frame.
+                paused_close = (not local_motion and best["box"][3] >= .50
+                                and not mask.any())
+            else:
+                best = max(matches, key=lambda d: d["score"])
+                local_motion = True
+                paused_close = False
             if not track:
                 track = {"hits": 0, "first": at, "last": at, "event": None,
                          "origin_box": best["box"], "moved": False, "motion_seen": False}
                 tracks[label] = track
             if track["event"] is None:
-                # The full-frame motion gate already admitted this image. Requiring
-                # movement inside the detected box again loses slow or paused people.
+                # Keep local evidence through a pause, but never combine hits
+                # from unrelated stationary boxes on opposite sides of the frame.
+                if (label == "persona" and track["hits"] and not local_motion
+                        and iou(track["last_box"], best["box"]) == 0):
+                    track.update(hits=0, first=at, origin_box=best["box"],
+                                 moved=False, motion_seen=False)
                 # Conferme ravvicinate rispetto all'ultima vista (non all'inizio): con tante camere sullo stesso
                 # processore una camera può essere analizzata ogni 2-3 s e la seconda conferma arrivava tardi.
                 if label == "veicolo" and id(best) in travelling:
@@ -1153,13 +1172,16 @@ class VisionAI:
                                  moved=False, motion_seen=False)
                 track["hits"] += 1
                 track["moved"] = track["moved"] or box_moved(track["origin_box"], best["box"])
-                track["motion_seen"] = track["motion_seen"] or not idle
+                track["motion_seen"] = track["motion_seen"] or (not idle and (local_motion or paused_close))
             track["last"] = at
             track["last_box"] = best["box"]
             # Persona evidente (alta confidenza e movimento proprio nel riquadro): evento subito, senza aspettare
             # la seconda analisi (la persona vicina che passa in 2 secondi davanti alla camera).
-            clear_person = (label == "persona" and best["score"] >= .70 and not idle
-                            and moving_in_box(mask, best["box"]))
+            clear_person = label == "persona" and best["score"] >= .70 and not idle and local_motion
+            # A railing can hide the feet of a passer-by. Within a narrow
+            # boundary band use the regular two observations, never a new inference.
+            if clear_person and zone and track["event"] is None and track["hits"] == 1:
+                clear_person = in_zone(zone, best, margin=min(.012, best["box"][2] * .18))
             if (track["event"] is None and (track["hits"] >= 2 or clear_person)
                     and (track["motion_seen"] or track["moved"])
                     # Still verify tall objects that may actually be people at night.

@@ -1,3 +1,9 @@
+## 0.2.74
+
+Vicino al bordo della zona, un singolo rilevamento di persona richiede conferma in un altro fotogramma interno. Nessuna analisi aggiuntiva. Resta attivo il riconoscimento rapido lontano dal bordo.
+
+Per confermare una persona il rilevatore usa il movimento nel suo riquadro e dà precedenza a chi si muove rispetto a sagome ferme. Mantiene la conferma rapida dei passaggi vicini e riutilizza la mappa di movimento già disponibile, senza aumentare la frequenza delle analisi AI.
+
 ## 0.2.73
 
 Nelle registrazioni i rilevamenti sono in una sola fila sotto il video. Puoi scorrerli di lato, filtrarli per tipo e saltare al primo, al precedente, al successivo o all’ultimo senza spostare la pagina. La sezione Eventi AI rimane invariata.
